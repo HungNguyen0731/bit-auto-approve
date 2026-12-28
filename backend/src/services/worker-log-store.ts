@@ -14,6 +14,28 @@ interface WorkerLogData {
 const SCHEMA_VERSION = 1;
 const RETENTION_PER_WORKER = 300;
 const MAX_BATCH_SIZE = 50;
+const SEQUENCES_PER_WORKER = 300;
+
+// The whole file is rewritten on every append, so finished executions must not
+// accumulate, including those of workers that no longer report. System streams
+// never restart their sequence and are always kept.
+function recordSequence(
+  sequences: Record<string, number>, key: string, accepted: number
+): Record<string, number> {
+  const { [key]: _previous, ...rest } = sequences;
+  const kept: Array<[string, number]> = [[key, accepted]]; // Most recently used last.
+  const perWorker = new Map<string, number>([[key.split(':', 1)[0], 1]]);
+  for (const [item, value] of Object.entries(rest).reverse()) {
+    const workerId = item.split(':', 1)[0];
+    if (!item.startsWith(`${workerId}:system-`)) {
+      const count = perWorker.get(workerId) ?? 0;
+      if (count >= SEQUENCES_PER_WORKER) continue;
+      perWorker.set(workerId, count + 1);
+    }
+    kept.push([item, value]);
+  }
+  return Object.fromEntries(kept.reverse());
+}
 
 function migrate(document: VersionedDocument<unknown>): VersionedDocument<WorkerLogData> {
   if (document.schemaVersion !== SCHEMA_VERSION) {
@@ -98,7 +120,7 @@ export class WorkerLogStore {
       response = { acceptedThrough: sequence, retained: workerEntries.length };
       return {
         entries: [...otherEntries, ...workerEntries],
-        acceptedSequences: { ...data.acceptedSequences, [key]: sequence },
+        acceptedSequences: recordSequence(data.acceptedSequences, key, sequence),
       };
     });
 

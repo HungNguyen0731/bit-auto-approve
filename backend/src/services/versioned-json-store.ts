@@ -7,6 +7,9 @@ export interface VersionedDocument<T> {
 }
 
 export class VersionedJsonStore<T> {
+  // Every request reads these files, so parse them again only when they change on disk.
+  private cache?: { stamp: string; data: T };
+
   constructor(
     private readonly filePath: string,
     private readonly currentVersion: number,
@@ -17,9 +20,12 @@ export class VersionedJsonStore<T> {
   ) {}
 
   read(): T {
-    if (!fs.existsSync(this.filePath)) {
+    const stamp = this.stamp();
+    if (!stamp) {
+      this.cache = undefined;
       return this.initialValue();
     }
+    if (this.cache?.stamp === stamp) return this.cache.data;
 
     const raw = fs.readFileSync(this.filePath, 'utf8');
     const parsed = JSON.parse(raw) as VersionedDocument<unknown>;
@@ -32,10 +38,28 @@ export class VersionedJsonStore<T> {
       );
     }
 
+    this.cache = { stamp, data: document.data };
     return document.data;
   }
 
+  private stamp(): string | undefined {
+    const stat = fs.statSync(this.filePath, { throwIfNoEntry: false });
+    return stat && `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+  }
+
+  /**
+   * Keeps a change in memory only. It reaches the disk with the next write and is
+   * lost on restart, so use it only for values that are reported again anyway.
+   */
+  remember(data: T): void {
+    const stamp = this.stamp();
+    if (!stamp) return this.write(data);
+    this.cache = { stamp, data };
+  }
+
   write(data: T): void {
+    // Callers may have mutated the cached value; a failed write must not keep it.
+    this.cache = undefined;
     const directory = path.dirname(this.filePath);
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
 
@@ -47,13 +71,15 @@ export class VersionedJsonStore<T> {
     const descriptor = fs.openSync(tempPath, 'w', 0o600);
 
     try {
-      fs.writeFileSync(descriptor, JSON.stringify(document, null, 2), 'utf8');
+      fs.writeFileSync(descriptor, JSON.stringify(document), 'utf8');
       fs.fsyncSync(descriptor);
     } finally {
       fs.closeSync(descriptor);
     }
 
     fs.renameSync(tempPath, this.filePath);
+    const stamp = this.stamp();
+    if (stamp) this.cache = { stamp, data };
   }
 
   update(mutator: (data: T) => T): T {

@@ -3,22 +3,22 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /app
 
 COPY shared/package.json shared/package-lock.json ./shared/
-RUN npm --prefix shared ci
+RUN npm --prefix shared ci --ignore-scripts
 COPY shared ./shared
 RUN npm --prefix shared run build
 
 COPY backend/package.json backend/package-lock.json ./backend/
-RUN npm --prefix backend ci
+RUN npm --prefix backend ci --ignore-scripts
 COPY backend ./backend
 RUN npm --prefix backend run build
 
 COPY frontend/package.json frontend/package-lock.json ./frontend/
-RUN npm --prefix frontend ci
+RUN npm --prefix frontend ci --ignore-scripts
 COPY frontend ./frontend
 RUN npm --prefix frontend run build
 
 COPY worker/package.json worker/package-lock.json ./worker/
-RUN npm --prefix worker ci
+RUN npm --prefix worker ci --ignore-scripts
 COPY worker ./worker
 RUN npm --prefix worker run build:bundle
 
