@@ -25,6 +25,7 @@ interface WorkerStoreData {
 
 const SCHEMA_VERSION = 1;
 const PAIRING_TTL_MS = 10 * 60 * 1000;
+const HEARTBEAT_PERSIST_MS = 60 * 1000;
 
 function sha256(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
@@ -41,6 +42,12 @@ function publicWorker(worker: StoredWorkerRecord): WorkerRecord {
   return record;
 }
 
+function heartbeatChanged(before: StoredWorkerRecord, after: StoredWorkerRecord): boolean {
+  const comparable = (worker: StoredWorkerRecord) =>
+    JSON.stringify({ ...worker, lastHeartbeatAt: undefined, lastBitbucketProbeAt: undefined });
+  return comparable(before) !== comparable(after);
+}
+
 function migrate(document: VersionedDocument<unknown>): VersionedDocument<WorkerStoreData> {
   if (document.schemaVersion !== SCHEMA_VERSION) {
     throw new Error(`Unsupported worker store schema version ${document.schemaVersion}`);
@@ -50,6 +57,7 @@ function migrate(document: VersionedDocument<unknown>): VersionedDocument<Worker
 
 export class WorkerStore {
   private readonly store: VersionedJsonStore<WorkerStoreData>;
+  private readonly heartbeatPersistedAt = new Map<string, number>();
 
   constructor(dataDir: string) {
     this.store = new VersionedJsonStore(
@@ -159,11 +167,14 @@ export class WorkerStore {
   }
 
   recordHeartbeat(workerId: string, heartbeat: HeartbeatRequest, now: Date = new Date()): WorkerRecord {
+    let previous: StoredWorkerRecord | undefined;
     let updated: StoredWorkerRecord | undefined;
-    this.store.update((data) => ({
+    const data = this.store.read();
+    const next = {
       ...data,
       workers: data.workers.map((worker) => {
         if (worker.id !== workerId || worker.revokedAt) return worker;
+        previous = worker;
         updated = {
           ...worker,
           state: heartbeat.state,
@@ -181,7 +192,7 @@ export class WorkerStore {
         };
         return updated;
       }),
-    }));
+    };
 
     if (!updated) {
       throw Object.assign(new Error('Worker not found or revoked'), {
@@ -189,27 +200,35 @@ export class WorkerStore {
         statusCode: 404,
       });
     }
+    // Most heartbeats only move the timestamp; those reach the disk once a minute.
+    const persistedAt = this.heartbeatPersistedAt.get(workerId) ?? 0;
+    if (heartbeatChanged(previous!, updated) || Math.abs(now.getTime() - persistedAt) >= HEARTBEAT_PERSIST_MS) {
+      this.store.write(next);
+      this.heartbeatPersistedAt.set(workerId, now.getTime());
+    } else {
+      this.store.remember(next);
+    }
     return publicWorker(updated);
   }
 
   markOfflineBefore(cutoffIso: string): string[] {
     const changed: string[] = [];
     const cutoff = new Date(cutoffIso).getTime();
-    this.store.update((data) => ({
-      ...data,
-      workers: data.workers.map((worker) => {
-        if (
-          worker.revokedAt ||
-          worker.state === 'OFFLINE' ||
-          !worker.lastHeartbeatAt ||
-          new Date(worker.lastHeartbeatAt).getTime() >= cutoff
-        ) {
-          return worker;
-        }
-        changed.push(worker.id);
-        return { ...worker, state: 'OFFLINE' };
-      }),
-    }));
+    const data = this.store.read();
+    const workers = data.workers.map((worker): StoredWorkerRecord => {
+      if (
+        worker.revokedAt ||
+        worker.state === 'OFFLINE' ||
+        !worker.lastHeartbeatAt ||
+        new Date(worker.lastHeartbeatAt).getTime() >= cutoff
+      ) {
+        return worker;
+      }
+      changed.push(worker.id);
+      return { ...worker, state: 'OFFLINE' };
+    });
+    // Runs on every scheduler tick; only pay for a synchronous write on a change.
+    if (changed.length > 0) this.store.write({ ...data, workers });
     return changed;
   }
 
@@ -238,7 +257,8 @@ export class WorkerStore {
 
   claimTokenEnvelope(workerId: string, now: Date = new Date()): EncryptedTokenEnvelope | null {
     let claimed: EncryptedTokenEnvelope | null = null;
-    this.store.update((data) => ({
+    const data = this.store.read();
+    const next = {
       ...data,
       tokenEnvelopes: data.tokenEnvelopes.map((envelope) => {
         if (
@@ -250,7 +270,9 @@ export class WorkerStore {
         claimed = { ...envelope, claimedAt: now.toISOString() };
         return claimed;
       }),
-    }));
+    };
+    // Workers poll this on every loop and almost always find nothing.
+    if (claimed) this.store.write(next);
     return claimed;
   }
 

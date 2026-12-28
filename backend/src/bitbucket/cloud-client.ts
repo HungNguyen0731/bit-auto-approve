@@ -14,6 +14,22 @@ import type {
 import type { IBitbucketClient } from './client.interface.js';
 import { BitbucketError, classifyNetworkError } from './errors.js';
 
+const DEPLOYMENT_PAGES_PER_SCAN = 10;
+const MAX_REMEMBERED_DEPLOYMENTS = 2_000;
+const MAX_REMEMBERED_MISSES = 500;
+// Deployments cannot be looked up by commit, so repeat a fruitless scan only when
+// the commit's statuses change, or after this long in case a deployment did not change them.
+const DEPLOYMENT_MISS_TTL_MS = 5 * 60_000;
+
+/** Progress through one repository's deployments. Callers may keep it between clients. */
+export interface DeploymentScan {
+  next: string;
+  pages: number;
+  successes: Set<string>;
+  /** Commits a whole scan did not find, with their status version at that time. */
+  misses: Map<string, { version: string; at: number }>;
+}
+
 export class BitbucketCloudClient implements IBitbucketClient {
   private static pacedRequestQueue: Promise<void> = Promise.resolve();
   private static nextPacedRequestAt = 0;
@@ -436,48 +452,107 @@ export class BitbucketCloudClient implements IBitbucketClient {
     };
   }
 
-  // The worker creates one client per execution. Share pages across sibling PRs.
-  private readonly deploymentPages = new Map<string, { next?: string; successes: Set<string>; pages: number }>();
+  // A commit is reported as not deployed only after this client has covered a
+  // whole scan, so remember where it resumed a kept one.
+  private readonly deploymentCoverage = new Map<string, { start: number; wrapped: boolean; done: boolean }>();
+  private deploymentPagesRead = 0;
 
-  async hasSuccessfulDeployment(repo: RepositoryRef, commitHash: string): Promise<boolean> {
-    if (!/^[a-f0-9]{12,64}$/i.test(commitHash)) return false;
+  /**
+   * INCOMPLETE means the deadline passed first; keep `scans` and ask again later.
+   * Every client reads at least one page, so repeated calls always make progress.
+   * `version` is the one from getCommitChecks; without it every call may scan.
+   */
+  async checkDeployment(
+    repo: RepositoryRef,
+    commitHash: string,
+    scans: Map<string, DeploymentScan>,
+    deadline = Infinity,
+    version?: string
+  ): Promise<'SUCCESSFUL' | 'NOT_FOUND' | 'INCOMPLETE'> {
+    if (!/^[a-f0-9]{12,64}$/i.test(commitHash)) return 'NOT_FOUND';
     const prefix = `/repositories/${encodeURIComponent(repo.projectOrWorkspace)}/${encodeURIComponent(repo.slug)}`;
-    const scan = this.deploymentPages.get(prefix) ?? {
-      next: `${prefix}/deployments?pagelen=100`, successes: new Set<string>(), pages: 0,
-    };
-    this.deploymentPages.set(prefix, scan);
+    const firstPage = `${prefix}/deployments?pagelen=100`;
+    const scan: DeploymentScan = scans.get(prefix) ?? { next: firstPage, pages: 0, successes: new Set(), misses: new Map() };
+    scans.set(prefix, scan);
+    const coverage = this.deploymentCoverage.get(prefix) ?? { start: scan.pages, wrapped: false, done: false };
+    this.deploymentCoverage.set(prefix, coverage);
     const hash = commitHash.toLowerCase();
     const found = () => [...scan.successes].some(full => full.startsWith(hash));
-    // Avoid scanning unbounded history when a commit hasn't deployed yet.
-    while (!found() && scan.next && scan.pages < 10) {
-      const page: { next?: string; values: Array<{
+
+    const miss = scan.misses.get(hash);
+    if (!found() && miss && miss.version === version && Date.now() - miss.at < DEPLOYMENT_MISS_TTL_MS) {
+      return 'NOT_FOUND';
+    }
+    scan.misses.delete(hash);
+
+    while (!found()) {
+      if (coverage.done) {
+        if (version !== undefined) {
+          scan.misses.set(hash, { version, at: Date.now() });
+          if (scan.misses.size > MAX_REMEMBERED_MISSES) scan.misses.delete(scan.misses.keys().next().value!);
+        }
+        return 'NOT_FOUND';
+      }
+      if (this.deploymentPagesRead > 0 && Date.now() >= deadline) return 'INCOMPLETE';
+      let page: { next?: string; values: Array<{
         release?: { commit?: { hash?: string } };
         state?: { name?: string; status?: { name?: string } };
-      }> } = await this.request(scan.next);
+      }> };
+      try {
+        page = await this.request(scan.next);
+      } catch (error) {
+        // A kept page link can expire; never let it block every later run.
+        if (!(error instanceof BitbucketError && error.code === 'RATE_LIMITED')) {
+          scan.next = firstPage;
+          scan.pages = 0;
+          this.deploymentCoverage.delete(prefix);
+        }
+        throw error;
+      }
       for (const item of page.values) {
         const deployed = item.release?.commit?.hash;
         if (item.state?.name === 'COMPLETED' && item.state.status?.name === 'SUCCESSFUL'
             && deployed && /^[a-f0-9]{12,64}$/i.test(deployed)) {
-          scan.successes.add(deployed.toLowerCase());
+          const full = deployed.toLowerCase();
+          scan.successes.delete(full); // Re-adding keeps the most recently seen last.
+          scan.successes.add(full);
         }
       }
-      scan.next = page.next;
+      for (const oldest of scan.successes) {
+        if (scan.successes.size <= MAX_REMEMBERED_DEPLOYMENTS) break;
+        scan.successes.delete(oldest);
+      }
+      this.deploymentPagesRead++;
       scan.pages++;
+      // Avoid scanning unbounded history when a commit hasn't deployed yet.
+      if (!page.next || scan.pages >= DEPLOYMENT_PAGES_PER_SCAN) {
+        coverage.done = coverage.wrapped || coverage.start === 0;
+        coverage.wrapped = true;
+        scan.next = firstPage;
+        scan.pages = 0;
+      } else {
+        coverage.done = coverage.wrapped && scan.pages >= coverage.start;
+        scan.next = page.next;
+      }
     }
-    return found();
+    return 'SUCCESSFUL';
   }
 
   // Worker passes a scan-local cache, so sibling PRs use the same commit snapshot.
   async getCommitChecks(repo: RepositoryRef, commitHash: string, sourceBranch: string): Promise<{
     ci: 'SUCCESSFUL' | 'PENDING' | 'FAILED' | 'STOPPED';
     pipeline?: string;
+    /** Changes whenever a status on the commit is added or updated. */
+    version?: string;
   }> {
     if (!/^[a-f0-9]{7,64}$/i.test(commitHash)) return { ci: 'PENDING' };
     const prefix = `/repositories/${encodeURIComponent(repo.projectOrWorkspace)}/${encodeURIComponent(repo.slug)}`;
     const statuses = await this.paginatedValues<any>(
       `${prefix}/commit/${encodeURIComponent(commitHash)}/statuses?pagelen=100`, 1000
     );
-    if (statuses.length === 0) return { ci: 'PENDING' };
+    const version = JSON.stringify(statuses.map(status =>
+      [status.key || status.uuid || status.name, status.state, status.updated_on, status.url].join(' ')).sort());
+    if (statuses.length === 0) return { ci: 'PENDING', version };
     const latestByKey = new Map<string, any>();
     for (const status of statuses) {
       const key = String(status.key || status.uuid || status.name || 'default');
@@ -500,11 +575,11 @@ export class BitbucketCloudClient implements IBitbucketClient {
       return true;
     })?.name as string | undefined;
     const states = [...latestByKey.values()].map(status => String(status.state || '').toUpperCase());
-    if (states.some(state => ['FAILED', 'ERROR'].includes(state))) return { ci: 'FAILED', pipeline };
+    if (states.some(state => ['FAILED', 'ERROR'].includes(state))) return { ci: 'FAILED', pipeline, version };
     if (states.some(state => !['SUCCESSFUL', 'STOPPED', 'CANCELLED', 'CANCELED'].includes(state))) {
-      return { ci: 'PENDING', pipeline };
+      return { ci: 'PENDING', pipeline, version };
     }
-    return { ci: states.every(state => state === 'SUCCESSFUL') ? 'SUCCESSFUL' : 'STOPPED', pipeline };
+    return { ci: states.every(state => state === 'SUCCESSFUL') ? 'SUCCESSFUL' : 'STOPPED', pipeline, version };
   }
 
   async getCommitBuildStatus(repo: RepositoryRef, commitHash: string) {

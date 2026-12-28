@@ -85,12 +85,16 @@ export class AccountStore {
         const cookie = input.cookie?.trim() || '';
         const csrfToken = input.csrfToken?.trim() || '';
         if (cookie || csrfToken) {
+          // A cookie only works with the CSRF token issued beside it; never store half a session.
+          if (!cookie || !csrfToken) {
+            throw Object.assign(new Error('Session cookie and CSRF token are required together'), { code: 'VALIDATION_ERROR', statusCode: 400 });
+          }
           token = JSON.stringify({ cookie, csrfToken });
         }
       }
     }
 
-    const maxBytes = input.authType === 'session' ? 4096 : 318;
+    const maxBytes = input.authType === 'session' ? 16384 : 318;
     if (!existing && !token) {
       throw Object.assign(new Error(input.authType === 'session' ? 'Session cookie and CSRF token are required' : 'Token is required'), { code: 'VALIDATION_ERROR', statusCode: 400 });
     }

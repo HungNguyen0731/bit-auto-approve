@@ -5263,6 +5263,18 @@ private struct RunSummary: Decodable {
     let failureReason: String?
 }
 
+private enum SessionDestination: Hashable {
+    case local, newAccount, account(String)
+}
+
+private struct BitbucketLoginRequest: Identifiable {
+    let id = UUID()
+    var pasteFirst = false
+    var destination: SessionDestination?
+    /// False when an account is renewed from the Accounts tab: the pipeline selection must not move.
+    var forPipeline = true
+}
+
 private struct AccountDraft {
     var id: String?
     var name = ""
@@ -5584,6 +5596,12 @@ enum VpnConnectionStatus: String {
         configuration.httpCookieAcceptPolicy = .always
         return URLSession(configuration: configuration, delegate: SameOriginRedirects(), delegateQueue: nil)
     }()
+    let bitbucketLoginSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: configuration, delegate: SameOriginRedirects(), delegateQueue: nil)
+    }()
     private let pipelineSession: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 45
@@ -5800,7 +5818,19 @@ enum VpnConnectionStatus: String {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await session.data(for: request)
+        var (data, response) = try await session.data(for: request)
+        // A 503 without our JSON comes from the proxy: the backend never saw the request, so repeating it is safe.
+        // Background reads are polled again anyway; only wait for sign-in and for changes the user asked for.
+        if method != "GET" || path == "/api/session" {
+            for delay in [2, 4, 8, 10, 12] {
+                guard (response as? HTTPURLResponse)?.statusCode == 503,
+                      (try? JSONSerialization.jsonObject(with: data)) == nil else { break }
+                message = "Server Coolify đang tạm ngắt (503), app tự thử lại sau \(delay) giây…"
+                try await Task.sleep(for: .seconds(delay))
+                (data, response) = try await session.data(for: request)
+                message = ""
+            }
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 500
         let envelope = try? JSONDecoder().decode(Envelope<T>.self, from: data)
         guard (200..<300).contains(status), envelope?.success == true, let value = envelope?.data ?? emptyValue else {
@@ -5814,6 +5844,8 @@ enum VpnConnectionStatus: String {
                 detail = "Job còn lượt chạy đang hoạt động. Vào Lịch sử chạy để hủy lượt treo an toàn trước khi xóa job."
             } else if status == 401 || status == 403 {
                 detail = "Phiên đăng nhập hoặc quyền truy cập không còn hợp lệ (HTTP \(status)). Hãy đăng nhập lại."
+            } else if status == 503 && envelope == nil {
+                detail = "Server Coolify đang tạm ngắt (HTTP 503). Đợi khoảng 30 giây rồi thử lại."
             } else if let error = envelope?.error?.message {
                 detail = "HTTP \(status): \(error)"
             } else {
@@ -5928,19 +5960,96 @@ enum VpnConnectionStatus: String {
         message = ""
     }
 
-    func saveAccount(_ draft: AccountDraft) async -> Bool {
+    /// The owner session often expires after a server restart; sign in again once with the saved password.
+    private func storeAccount(_ draft: AccountDraft) async throws -> Account {
+        let path = draft.id.map { "/api/accounts/\($0)" } ?? "/api/accounts"
+        let method = draft.id == nil ? "POST" : "PUT"
+        if !needsReauth {
+            do { return try await call(method, path, draft.body) }
+            catch { guard needsReauth, hasSavedPassword else { throw error } }
+        }
+        guard await reauthenticate("") else {
+            throw NSError(domain: "Control Plane", code: 401, userInfo: [NSLocalizedDescriptionKey: "Phiên Control Plane đã hết hạn, cần đăng nhập lại: \(message)"])
+        }
+        return try await call(method, path, draft.body)
+    }
+
+    func saveAccount(_ input: AccountDraft) async -> Bool {
         busy = true; defer { busy = false }
+        var draft = input
         do {
-            let path = draft.id.map { "/api/accounts/\($0)" } ?? "/api/accounts"
-            let savedAcc: Account = try await call(draft.id == nil ? "POST" : "PUT", path, draft.body)
-            if draft.authType == "session" && (!draft.cookie.isEmpty || !draft.csrfToken.isEmpty) {
-                saveCredentialsForAccount(savedAcc.id, cookie: draft.cookie, csrf: draft.csrfToken)
-            } else if !draft.token.isEmpty {
-                saveCredentialsForAccount(savedAcc.id, cookie: "", csrf: "", token: draft.token)
+            let changesSession = draft.authType == "session" && !(draft.cookie + draft.csrfToken).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if changesSession {
+                draft.cookie = BitbucketSession.cleanCookie(draft.cookie)
+                draft.csrfToken = BitbucketSession.cleanCsrf(draft.csrfToken)
+                if draft.csrfToken.isEmpty { draft.csrfToken = BitbucketSession.csrf(inCookieHeader: draft.cookie) }
+                guard !draft.cookie.isEmpty else { throw BitbucketSession.Failure.noCookie }
+                guard !draft.csrfToken.isEmpty else { throw BitbucketSession.Failure.noCsrf }
+                do { _ = try await BitbucketSession.identity(cookie: draft.cookie, using: bitbucketLoginSession) }
+                catch BitbucketSession.Failure.notSignedIn { throw BitbucketSession.Failure.notSignedIn }
+                catch { logConsole("⚠️ Chưa kiểm tra được phiên Bitbucket: \(error.localizedDescription)") }
             }
-            message = "Đã lưu account. Token chỉ được lưu mã hóa trên server."
+            let saved = try await storeAccount(draft)
+            if changesSession {
+                storeLocally(accountId: saved.id, cookie: draft.cookie, csrf: draft.csrfToken, token: "")
+            } else if !draft.token.isEmpty {
+                storeLocally(accountId: saved.id, cookie: "", csrf: "", token: draft.token)
+            }
+            message = "Đã lưu account. Token được mã hóa trên server và trong kho bảo mật của máy này."
             await refresh(); return true
         } catch { message = error.localizedDescription; return false }
+    }
+
+    private func storeLocally(accountId: String, cookie: String, csrf: String, token: String) {
+        saveCredentialsForAccount(accountId, cookie: cookie, csrf: csrf, token: token)
+        guard pipelineConfig.authType == "account", pipelineConfig.selectedAccountId == accountId else { return }
+        var config = pipelineConfig
+        config.cookie = cookie; config.csrfToken = csrf; config.token = token
+        savePipelineConfig(config)
+    }
+
+    /// Saves a verified session on this Mac, then to the server account that approve jobs use.
+    /// Returns a message when the server part failed.
+    func saveBitbucketSession(_ session: BitbucketSession, identity: BitbucketSession.Identity,
+                              to destination: SessionDestination, forPipeline: Bool) async -> String? {
+        func use(accountId: String) {
+            if forPipeline {
+                rememberManualCredentials()
+                var config = pipelineConfig
+                config.authType = accountId.isEmpty ? "session" : "account"
+                config.selectedAccountId = accountId
+                config.cookie = session.cookie; config.csrfToken = session.csrfToken; config.token = ""
+                savePipelineConfig(config)
+            }
+            if !accountId.isEmpty { storeLocally(accountId: accountId, cookie: session.cookie, csrf: session.csrfToken, token: "") }
+        }
+        var draft = AccountDraft()
+        switch destination {
+        case .local:
+            use(accountId: "")
+            pipelineStatusMessage = "Đã lưu phiên của \(identity.displayName) trên máy này."
+            logConsole("✅ \(pipelineStatusMessage)")
+            return nil
+        case .newAccount:
+            draft.name = String("Bitbucket - \(identity.displayName)".prefix(100))
+        case .account(let id):
+            guard let account = accounts.first(where: { $0.id == id }) else { return "Account này không còn trong danh sách. Hãy chọn account khác." }
+            draft = AccountDraft(account)
+            use(accountId: id)
+        }
+        draft.authType = "session"; draft.cookie = session.cookie; draft.csrfToken = session.csrfToken
+        do {
+            let saved = try await storeAccount(draft)
+            use(accountId: saved.id)
+            pipelineStatusMessage = "Đã lưu phiên của \(identity.displayName) vào account \(saved.name)."
+            logConsole("✅ \(pipelineStatusMessage)")
+            await refresh()
+            return nil
+        } catch {
+            if destination == .newAccount { use(accountId: "") }
+            logConsole("⚠️ Đã lưu phiên trên máy, nhưng server chưa nhận: \(error.localizedDescription)")
+            return "Đã lưu trên máy này, nhưng server chưa nhận nên job approve vẫn dùng phiên cũ. \(error.localizedDescription)"
+        }
     }
 
     func connectBitbucket(accountId: String? = nil) async {
@@ -6229,22 +6338,49 @@ enum VpnConnectionStatus: String {
         }
     }
 
-    func selectAccountAndAutofill(_ accountId: String) {
-        pipelineConfig.selectedAccountId = accountId
-        pipelineConfig.authType = "account"
+    private static let manualCredentialsId = "manual"
 
-        if let saved = loadCredentialsForAccount(accountId) {
-            if let c = saved["cookie"], !c.isEmpty { pipelineConfig.cookie = c }
-            if let csrf = saved["csrfToken"], !csrf.isEmpty { pipelineConfig.csrfToken = csrf }
-            if let t = saved["token"], !t.isEmpty { pipelineConfig.token = t }
-            logConsole("✅ Đã tự động điền Cookie & CSRF từ tài khoản [\(accounts.first(where: { $0.id == accountId })?.name ?? accountId)]")
-            pipelineStatusMessage = "Đã tự động nạp Cookie & CSRF của tài khoản!"
+    /// Credentials typed without an account would be lost when an account is selected.
+    private func rememberManualCredentials() {
+        let config = pipelineConfig
+        guard config.authType != "account" || config.selectedAccountId.isEmpty,
+              !(config.cookie + config.token).isEmpty else { return }
+        saveCredentialsForAccount(Self.manualCredentialsId, cookie: config.cookie, csrf: config.csrfToken, token: config.token)
+    }
+
+    /// Fills in the credentials of the account a config points at, never those of the previous account.
+    func resolvingAccountCredentials(_ config: PipelineConfig) -> PipelineConfig {
+        guard config.authType == "account",
+              pipelineConfig.authType != "account" || pipelineConfig.selectedAccountId != config.selectedAccountId else { return config }
+        var result = config
+        let saved = loadCredentialsForAccount(config.selectedAccountId.isEmpty ? Self.manualCredentialsId : config.selectedAccountId) ?? [:]
+        result.cookie = saved["cookie"] ?? ""
+        result.csrfToken = saved["csrfToken"] ?? ""
+        result.token = saved["token"] ?? ""
+        return result
+    }
+
+    func applyPipelineDraft(_ draft: PipelineConfig) {
+        let resolved = resolvingAccountCredentials(draft)
+        rememberManualCredentials()
+        savePipelineConfig(resolved)
+    }
+
+    func selectAccountAndAutofill(_ accountId: String) {
+        var config = pipelineConfig
+        config.selectedAccountId = accountId
+        config.authType = "account"
+        applyPipelineDraft(config)
+        let name = accounts.first(where: { $0.id == accountId })?.name ?? accountId
+        if accountId.isEmpty {
+            pipelineStatusMessage = "Đã bỏ chọn account."
+        } else if hasValidPipelineAuth() {
+            pipelineStatusMessage = "Đã nạp thông tin xác thực của account \(name)."
+            logConsole("✅ \(pipelineStatusMessage)")
         } else {
-            saveCredentialsForAccount(accountId, cookie: pipelineConfig.cookie, csrf: pipelineConfig.csrfToken, token: pipelineConfig.token)
-            logConsole("✅ Đã liên kết Cookie & CSRF với tài khoản [\(accounts.first(where: { $0.id == accountId })?.name ?? accountId)]")
-            pipelineStatusMessage = "Đã liên kết và sẵn sàng cho tài khoản này!"
+            pipelineStatusMessage = "Account \(name) chưa có phiên trên máy này. Hãy bấm Đăng nhập Bitbucket."
+            logConsole("⚠️ \(pipelineStatusMessage)")
         }
-        savePipelineConfig(pipelineConfig)
     }
 
     func loadPipelineConfig() {
@@ -6322,6 +6458,7 @@ enum VpnConnectionStatus: String {
         var cleanCfg = cfg
         cleanCfg.cookie = sanitizeCookie(cfg.cookie)
         cleanCfg.csrfToken = sanitizeCsrf(cfg.csrfToken)
+        let sameAccount = pipelineConfig.authType == "account" && pipelineConfig.selectedAccountId == cleanCfg.selectedAccountId
         pipelineConfig = cleanCfg
         let ud = UserDefaults.standard
         ud.set(cleanCfg.repository, forKey: "bb_pipeline_repo")
@@ -6330,7 +6467,7 @@ enum VpnConnectionStatus: String {
         ud.set(cleanCfg.username, forKey: "bb_pipeline_username")
         ud.set(cleanCfg.selectedAccountId, forKey: "bb_pipeline_acc_id")
 
-        if !cleanCfg.selectedAccountId.isEmpty {
+        if cleanCfg.authType == "account", sameAccount, !cleanCfg.selectedAccountId.isEmpty {
             saveCredentialsForAccount(cleanCfg.selectedAccountId, cookie: cleanCfg.cookie, csrf: cleanCfg.csrfToken, token: cleanCfg.token)
         }
 
@@ -6395,60 +6532,6 @@ enum VpnConnectionStatus: String {
         }
     }
 
-    func parseAndApplyClipboard() {
-        guard let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty else {
-            pipelineStatusMessage = "Clipboard trống!"
-            logConsole("⚠️ Clipboard trống!")
-            return
-        }
-
-        var extractedCookie = ""
-        var extractedCsrf = ""
-
-        let lines = clip.components(separatedBy: .newlines)
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            let lower = trimmed.lowercased()
-            if lower.hasPrefix("cookie:") || lower.hasPrefix("-h 'cookie:") || lower.hasPrefix("-h \"cookie:") {
-                if let colonIdx = trimmed.firstIndex(of: ":") {
-                    var val = String(trimmed[trimmed.index(after: colonIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if val.hasSuffix("'") || val.hasSuffix("\"") { val.removeLast() }
-                    extractedCookie = val
-                }
-            } else if lower.hasPrefix("x-csrftoken:") || lower.hasPrefix("-h 'x-csrftoken:") || lower.hasPrefix("-h \"x-csrftoken:") {
-                if let colonIdx = trimmed.firstIndex(of: ":") {
-                    var val = String(trimmed[trimmed.index(after: colonIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if val.hasSuffix("'") || val.hasSuffix("\"") { val.removeLast() }
-                    extractedCsrf = val
-                }
-            }
-        }
-
-        if extractedCookie.isEmpty && (clip.contains("=") && (clip.contains("session") || clip.contains("token") || clip.contains(";"))) {
-            extractedCookie = clip
-        }
-
-        var updated = false
-        if !extractedCookie.isEmpty {
-            pipelineConfig.cookie = extractedCookie
-            updated = true
-            logConsole("✅ Đã nhận Session Cookie (\(extractedCookie.count) ký tự)")
-        }
-        if !extractedCsrf.isEmpty {
-            pipelineConfig.csrfToken = extractedCsrf
-            updated = true
-            logConsole("✅ Đã nhận CSRF Token")
-        }
-
-        if updated {
-            savePipelineConfig(pipelineConfig)
-            pipelineStatusMessage = "Đã dán và lưu CSRF & Cookie từ Clipboard thành công!"
-        } else {
-            pipelineStatusMessage = "Không tìm thấy Cookie hoặc CSRF trong Clipboard!"
-            logConsole("⚠️ Không tìm thấy Cookie hoặc CSRF trong nội dung vừa sao chép.")
-        }
-    }
-
     func triggerEnvironmentPipeline(env: String, action: String, services: String) async {
         let variables: [[String: String]] = [
             ["key": "App", "value": "digifact"],
@@ -6502,11 +6585,7 @@ enum VpnConnectionStatus: String {
             ? "msm-software/digifact-utilities"
             : config.repository.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let cleanCookie = sanitizeCookie(config.cookie)
-        let isSession = config.authType == "session" || (!cleanCookie.isEmpty && config.authType != "token")
-        let endpoint = isSession
-            ? "https://bitbucket.org/!api/2.0/repositories/\(repo)/pipelines/?pagelen=1"
-            : "https://api.bitbucket.org/2.0/repositories/\(repo)/pipelines/?pagelen=1"
+        let endpoint = bitbucketAPIBase(config) + "/repositories/\(repo)/pipelines/?pagelen=1"
 
         guard let url = URL(string: endpoint) else {
             pipelineTestMessage = "URL repository không hợp lệ: \(endpoint)"
@@ -6552,65 +6631,28 @@ enum VpnConnectionStatus: String {
     }
 
     fileprivate func bitbucketAPIBase(_ config: PipelineConfig) -> String {
-        usesBitbucketSession(config) ? "https://bitbucket.org/!api/2.0" : "https://api.bitbucket.org/2.0"
+        usesBitbucketSession(config) ? BitbucketSession.apiBase : "https://api.bitbucket.org/2.0"
     }
 
     fileprivate func applyAuth(to req: inout URLRequest, config: PipelineConfig, repo: String) {
         req.httpShouldHandleCookies = false
-        let cleanCookie = sanitizeCookie(config.cookie)
-        let cleanCsrf = sanitizeCsrf(config.csrfToken)
-
-        if config.authType == "account" {
-            if let account = accounts.first(where: { $0.id == config.selectedAccountId }) {
-                if account.authType == "session" && !cleanCookie.isEmpty {
-                    req.setValue(cleanCookie, forHTTPHeaderField: "Cookie")
-                    if !cleanCsrf.isEmpty { req.setValue(cleanCsrf, forHTTPHeaderField: "x-csrftoken") }
-                    req.setValue("XMLHttpRequest", forHTTPHeaderField: "x-requested-with")
-                    req.setValue("frontbucket", forHTTPHeaderField: "x-bitbucket-frontend")
-                    req.setValue("https://bitbucket.org", forHTTPHeaderField: "origin")
-                    req.setValue("https://bitbucket.org/\(repo)/pipelines", forHTTPHeaderField: "referer")
-                    return
-                }
-                if let user = account.username, !user.isEmpty, !config.token.isEmpty {
-                    let auth = Data("\(user):\(config.token)".utf8).base64EncodedString()
-                    req.setValue("Basic \(auth)", forHTTPHeaderField: "Authorization")
-                    return
-                }
-            }
-            if !config.token.isEmpty {
-                let user = config.username.isEmpty ? (accounts.first(where: { $0.id == config.selectedAccountId })?.username ?? "") : config.username
-                if !user.isEmpty {
-                    let auth = Data("\(user):\(config.token)".utf8).base64EncodedString()
-                    req.setValue("Basic \(auth)", forHTTPHeaderField: "Authorization")
-                } else {
-                    req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-                }
-                return
-            }
-            if !cleanCookie.isEmpty {
-                req.setValue(cleanCookie, forHTTPHeaderField: "Cookie")
-                if !cleanCsrf.isEmpty { req.setValue(cleanCsrf, forHTTPHeaderField: "x-csrftoken") }
-                req.setValue("XMLHttpRequest", forHTTPHeaderField: "x-requested-with")
-                req.setValue("frontbucket", forHTTPHeaderField: "x-bitbucket-frontend")
-                req.setValue("https://bitbucket.org", forHTTPHeaderField: "origin")
-                req.setValue("https://bitbucket.org/\(repo)/pipelines", forHTTPHeaderField: "referer")
-                return
-            }
-        } else if config.authType == "session" || (!cleanCookie.isEmpty && config.authType != "token") {
-            if !cleanCookie.isEmpty { req.setValue(cleanCookie, forHTTPHeaderField: "Cookie") }
-            if !cleanCsrf.isEmpty { req.setValue(cleanCsrf, forHTTPHeaderField: "x-csrftoken") }
-            req.setValue("XMLHttpRequest", forHTTPHeaderField: "x-requested-with")
-            req.setValue("frontbucket", forHTTPHeaderField: "x-bitbucket-frontend")
-            req.setValue("https://bitbucket.org", forHTTPHeaderField: "origin")
-            req.setValue("https://bitbucket.org/\(repo)/pipelines", forHTTPHeaderField: "referer")
+        if usesBitbucketSession(config) {
+            BitbucketSession.applyHeaders(to: &req, cookie: sanitizeCookie(config.cookie), csrfToken: sanitizeCsrf(config.csrfToken),
+                                          referer: "https://bitbucket.org/\(repo)/pipelines")
             req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36", forHTTPHeaderField: "user-agent")
+            return
+        }
+        guard !config.token.isEmpty else { return }
+        var user = config.username
+        if config.authType == "account",
+           let accountUser = accounts.first(where: { $0.id == config.selectedAccountId })?.username, !accountUser.isEmpty {
+            user = accountUser
+        }
+        if user.isEmpty {
+            req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
         } else {
-            if !config.username.isEmpty && !config.token.isEmpty {
-                let auth = Data("\(config.username):\(config.token)".utf8).base64EncodedString()
-                req.setValue("Basic \(auth)", forHTTPHeaderField: "Authorization")
-            } else if !config.token.isEmpty {
-                req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-            }
+            let auth = Data("\(user):\(config.token)".utf8).base64EncodedString()
+            req.setValue("Basic \(auth)", forHTTPHeaderField: "Authorization")
         }
     }
 
@@ -6643,10 +6685,7 @@ enum VpnConnectionStatus: String {
 
         let cleanCookie = sanitizeCookie(pipelineConfig.cookie)
         let hasToken = !pipelineConfig.token.isEmpty
-        let isSession = pipelineConfig.authType == "session" || (!cleanCookie.isEmpty && pipelineConfig.authType != "token" && !hasToken)
-        let endpoint = isSession
-            ? "https://bitbucket.org/!api/2.0/repositories/\(repo)/pipelines/"
-            : "https://api.bitbucket.org/2.0/repositories/\(repo)/pipelines/"
+        let endpoint = bitbucketAPIBase(pipelineConfig) + "/repositories/\(repo)/pipelines/"
 
         if cleanCookie.isEmpty && !hasToken {
             let msg = "Thiếu thông tin xác thực Bitbucket! Vui lòng bấm 'Đăng nhập Bitbucket' hoặc 'Dán Cookie' để hoàn tất xác thực."
@@ -8108,109 +8147,287 @@ private struct GenerativeAgentsBoardView: NSViewRepresentable {
     }
 }
 
+/// Drives the sign-in page and only reports a session after Bitbucket has confirmed who is signed in.
+@MainActor private final class BitbucketLoginModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    @Published private(set) var status = "Hãy đăng nhập Bitbucket trong khung bên dưới."
+    @Published private(set) var problem = ""
+    @Published private(set) var checking = false
+    @Published private(set) var popupOpen = false
+    @Published private(set) var ready: (session: BitbucketSession, identity: BitbucketSession.Identity)?
+
+    let container = NSView()
+    private let webView: WKWebView
+    private var popup: WKWebView?
+    private let network: URLSession
+    private var generation = 0
+    private var lastCookie = ""
+    private var nextCheck = Date.distantPast
+    private var confirmed: (cookie: String, identity: BitbucketSession.Identity)?
+    private var openedSettings = false
+    private static let signInURL = URL(string: "https://bitbucket.org/account/signin/")!
+
+    init(network: URLSession) {
+        self.network = network
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        configuration.applicationNameForUserAgent = "Version/18.5 Safari/605.1.15"
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        show(webView)
+        webView.load(URLRequest(url: Self.signInURL))
+    }
+
+    private func show(_ view: NSView) {
+        view.frame = container.bounds
+        view.autoresizingMask = [.width, .height]
+        container.addSubview(view)
+    }
+
+    func watch() async {
+        while !Task.isCancelled {
+            await check(force: false)
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    func check(force: Bool) async {
+        guard ready == nil, !checking else { return }
+        // While the person is on Atlassian/Google/SSO there is nothing to verify yet.
+        guard force || (webView.url?.host == "bitbucket.org" && !webView.isLoading) else { return }
+        if force { problem = "" }
+        let run = generation
+        let cookie = BitbucketSession.cookieHeader(from: await webView.configuration.websiteDataStore.httpCookieStore.allCookies())
+        guard run == generation, ready == nil, !checking else { return }
+        guard !cookie.isEmpty else {
+            if force { problem = "Chưa có cookie Bitbucket nào. Hãy đăng nhập trước." }
+            return
+        }
+        guard force || Date() >= nextCheck || (cookie != lastCookie && confirmed == nil && problem.isEmpty) else { return }
+        lastCookie = cookie
+        nextCheck = Date().addingTimeInterval(15)
+        checking = true
+        defer { if run == generation { checking = false } }
+        do {
+            let identity: BitbucketSession.Identity
+            if let confirmed, confirmed.cookie == cookie { identity = confirmed.identity }
+            else { identity = try await BitbucketSession.identity(cookie: cookie, using: network) }
+            guard run == generation else { return }
+            confirmed = (cookie, identity)
+            var csrf = BitbucketSession.csrf(inCookieHeader: cookie)
+            if csrf.isEmpty { csrf = await csrfInPage() }
+            guard run == generation else { return }
+            if !csrf.isEmpty {
+                finish(BitbucketSession(cookie: cookie, csrfToken: csrf), identity)
+            } else if !openedSettings {
+                openedSettings = true
+                status = "Đã đăng nhập: \(identity.displayName). Đang lấy CSRF…"
+                nextCheck = Date().addingTimeInterval(3)
+                webView.load(URLRequest(url: URL(string: "https://bitbucket.org/account/settings/")!))
+            } else {
+                problem = "Đã đăng nhập \(identity.displayName) nhưng Bitbucket chưa cấp CSRF. Bấm Kiểm tra lại, hoặc dùng Dán cURL."
+            }
+        } catch {
+            guard run == generation else { return }
+            confirmed = nil
+            if case BitbucketSession.Failure.notSignedIn = error {
+                status = "Đang đợi bạn đăng nhập xong…"
+                if force { problem = error.localizedDescription }
+            } else {
+                nextCheck = Date().addingTimeInterval(60)
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    private func csrfInPage() async -> String {
+        guard webView.url?.host == "bitbucket.org" else { return "" }
+        let script = "(document.querySelector('input[name=csrfmiddlewaretoken]')||{}).value||(document.querySelector('meta[name=csrf-token]')||{}).content||''"
+        return BitbucketSession.cleanCsrf((try? await webView.evaluateJavaScript(script)) as? String ?? "")
+    }
+
+    private func finish(_ session: BitbucketSession, _ identity: BitbucketSession.Identity) {
+        problem = ""
+        status = "Đã xác nhận với Bitbucket: \(identity.displayName)"
+        ready = (session, identity)
+    }
+
+    func paste() async {
+        generation += 1
+        let run = generation
+        ready = nil; problem = ""; checking = true
+        defer { if run == generation { checking = false } }
+        do {
+            let session = try BitbucketSession.parse(NSPasteboard.general.string(forType: .string) ?? "")
+            status = "Đang kiểm tra phiên vừa dán…"
+            let identity = try await BitbucketSession.identity(cookie: session.cookie, using: network)
+            guard run == generation else { return }
+            finish(session, identity)
+        } catch {
+            guard run == generation else { return }
+            status = "Hãy đăng nhập Bitbucket trong khung bên dưới, hoặc dán lại."
+            problem = error.localizedDescription
+            nextCheck = Date().addingTimeInterval(15)
+        }
+    }
+
+    /// Forgets the Bitbucket/Atlassian sign-in kept by this app only; the user's browsers are untouched.
+    func startOver() async {
+        generation += 1
+        ready = nil; confirmed = nil; problem = ""; checking = false; openedSettings = false
+        lastCookie = ""; nextCheck = .distantPast
+        status = "Hãy đăng nhập Bitbucket trong khung bên dưới."
+        closePopup()
+        webView.stopLoading()
+        let store = webView.configuration.websiteDataStore
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types).filter {
+            ["bitbucket.org", "atlassian.com", "atlassian.net"].contains($0.displayName.lowercased())
+        }
+        await store.removeData(ofTypes: types, for: records)
+        webView.load(URLRequest(url: Self.signInURL))
+    }
+
+    func closePopup() {
+        popup?.removeFromSuperview()
+        popup = nil
+        popupOpen = false
+    }
+
+    // Google/SSO sign-in opens a second window; without this it silently does nothing.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        closePopup()
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        show(view)
+        popup = view
+        popupOpen = true
+        return view
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView === popup { closePopup() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        Task { await check(force: false) }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let code = (error as NSError).code
+        // -999: replaced by another navigation; 102: handed over to another app.
+        guard ready == nil, code != NSURLErrorCancelled, code != 102 else { return }
+        problem = "Không tải được trang đăng nhập: \(error.localizedDescription)"
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+}
+
 private struct BitbucketLoginWebView: NSViewRepresentable {
-    let onCookiesExtracted: (String, String) -> Void
-
-    class Coordinator: NSObject, WKNavigationDelegate {
-        var parent: BitbucketLoginWebView
-        var timer: Timer?
-        weak var currentWebView: WKWebView?
-
-        init(_ parent: BitbucketLoginWebView) {
-            self.parent = parent
-            super.init()
-            self.timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-                self?.pollCookies()
-            }
-        }
-
-        deinit {
-            timer?.invalidate()
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            self.currentWebView = webView
-            pollCookies()
-        }
-
-        func pollCookies() {
-            guard let webView = currentWebView else { return }
-            let store = webView.configuration.websiteDataStore.httpCookieStore
-            store.getAllCookies { [weak self] cookies in
-                guard let self else { return }
-                let bbCookies = cookies.filter { $0.domain.contains("bitbucket.org") }
-                guard !bbCookies.isEmpty else { return }
-                let cookieStr = bbCookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-                let csrf = bbCookies.first(where: { $0.name == "csrftoken" || $0.name == "csrf" })?.value ?? ""
-                if !cookieStr.isEmpty && (cookieStr.contains("session") || cookieStr.contains("token")) {
-                    DispatchQueue.main.async {
-                        self.parent.onCookiesExtracted(cookieStr, csrf)
-                    }
-                }
-            }
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        context.coordinator.currentWebView = webView
-        if let url = URL(string: "https://bitbucket.org/account/signin/") {
-            webView.load(URLRequest(url: url))
-        }
-        return webView
-    }
-
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    let container: NSView
+    func makeNSView(context: Context) -> NSView { container }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 private struct BitbucketLoginSheet: View {
-    @Binding var isPresented: Bool
-    let onExtracted: (String, String) -> Void
-    @State private var status = "Vui lòng đăng nhập Bitbucket bên dưới để tự động lấy Cookie..."
-    @State private var hasFound = false
+    /// Empty when the caller stores the session itself (account form).
+    let destinations: [(SessionDestination, String)]
+    let pasteFirst: Bool
+    /// Returns a message to keep the window open, nil to close it.
+    let onUse: (BitbucketSession, BitbucketSession.Identity, SessionDestination) async -> String?
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var login: BitbucketLoginModel
+    @State private var destination: SessionDestination
+    @State private var saving = false
+    @State private var saveProblem = ""
+    @State private var savedTo: SessionDestination?
+
+    init(network: URLSession, destinations: [(SessionDestination, String)] = [], initial: SessionDestination = .local, pasteFirst: Bool = false,
+         onUse: @escaping (BitbucketSession, BitbucketSession.Identity, SessionDestination) async -> String?) {
+        self.destinations = destinations
+        self.pasteFirst = pasteFirst
+        self.onUse = onUse
+        _login = StateObject(wrappedValue: BitbucketLoginModel(network: network))
+        _destination = State(initialValue: initial)
+    }
+
+    /// Runs by itself once Bitbucket confirms the sign-in; the button only retries or saves elsewhere.
+    private func save() {
+        guard let ready = login.ready, !saving else { return }
+        let target = destination
+        saving = true; saveProblem = ""
+        Task {
+            let failure = await onUse(ready.session, ready.identity, target)
+            saving = false
+            if let failure { saveProblem = failure }
+            else if destinations.isEmpty { dismiss() }
+            else { savedTo = target }
+        }
+    }
 
     var body: some View {
+        let problem = saveProblem.isEmpty ? login.problem : saveProblem
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Đăng nhập Bitbucket để lấy Session Cookie & CSRF").font(.headline.bold())
-                    Text(status).font(.caption).foregroundStyle(hasFound ? AppPalette.mint : .secondary)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Đăng nhập Bitbucket").font(.headline.bold())
+                    Label(login.status, systemImage: login.ready == nil ? "person.crop.circle.badge.questionmark" : "checkmark.seal.fill")
+                        .font(.caption).foregroundStyle(login.ready == nil ? Color.secondary : AppPalette.mint)
+                    if !problem.isEmpty {
+                        Text(problem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
                 }
                 Spacer()
-                Button {
-                    isPresented = false
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
-                }.buttonStyle(.plain)
+                if login.checking { ProgressView().controlSize(.small) }
+                if login.popupOpen { Button("Đóng cửa sổ phụ") { login.closePopup() } }
+                Button("Dán cURL / Cookie") { saveProblem = ""; Task { await login.paste() } }
+                    .help("DevTools → Network → chuột phải request có !api → Copy as cURL (bash)")
+                Button("Kiểm tra lại") { Task { await login.check(force: true) } }
+                    .disabled(login.checking || login.ready != nil)
+                Button("Đổi người dùng") { saveProblem = ""; Task { await login.startOver() } }
+                    .help("Xóa phiên Bitbucket lưu trong app này rồi đăng nhập lại từ đầu")
             }
-            .padding(.horizontal, 20).padding(.vertical, 14)
+            .disabled(saving)
+            .padding(.horizontal, 20).padding(.vertical, 12)
             .background(AppPalette.surface)
             Divider()
-            BitbucketLoginWebView { cookie, csrf in
-                hasFound = true
-                status = "Đã tìm thấy Cookie & CSRF! Đã tự động cập nhật vào app."
-                onExtracted(cookie, csrf)
-            }
-            .frame(minWidth: 780, minHeight: 620)
+            BitbucketLoginWebView(container: login.container)
             Divider()
-            HStack {
-                Text("Sau khi đăng nhập xong, app sẽ tự động trích xuất cookie và cập nhật vào cấu hình.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Đóng") {
-                    isPresented = false
+            HStack(spacing: 12) {
+                if !destinations.isEmpty {
+                    Picker("Lưu vào", selection: $destination) {
+                        ForEach(destinations, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .frame(maxWidth: 420).disabled(saving)
                 }
+                Spacer()
+                if saving { ProgressView().controlSize(.small) }
+                Button("Đóng") { dismiss() }.disabled(saving)
+                if savedTo == destination {
+                    Label("Đã tự lưu Cookie & CSRF", systemImage: "checkmark.circle.fill").foregroundStyle(AppPalette.mint)
+                }
+                Button(saveProblem.isEmpty ? "Lưu phiên này" : "Lưu lại") { save() }
                 .buttonStyle(.borderedProminent)
+                .disabled(login.ready == nil || saving || savedTo == destination)
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
             .background(AppPalette.surface)
         }
-        .frame(width: 820, height: 680)
+        .frame(width: 900, height: 680)
+        .interactiveDismissDisabled(saving)
+        .onChange(of: login.ready?.session) { _, session in
+            savedTo = nil
+            if session != nil { save() }
+        }
+        .task {
+            if pasteFirst { await login.paste() }
+            await login.watch()
+        }
     }
 }
 
@@ -8879,7 +9096,9 @@ private struct AppView: View {
     @State private var serverActionToConfirm: ServerActionConfirmation?
     @State private var selectedEnvScopes: [String: String] = ["dev": "All", "qc": "All", "uat": "All", "demo": "All"]
     @State private var selectedEnvRestartService: [String: String] = ["dev": "core-fe", "qc": "core-fe", "uat": "core-fe", "demo": "core-fe"]
-    @State private var showingLoginWebView = false
+    @State private var loginRequest: BitbucketLoginRequest?
+    @State private var showingAccountLogin = false
+    @State private var accountSessionName = ""
     @State private var missingCredentialAlert = false
 
     var body: some View {
@@ -9635,6 +9854,11 @@ private struct AppView: View {
                             Button("Kết nối lại") { Task { await model.connectBitbucket(accountId: account.id) } }
                                 .disabled(model.oauthConnecting || model.needsReauth)
                         } else {
+                            if account.authType == "session" {
+                                Button("Đăng nhập lại") {
+                                    loginRequest = BitbucketLoginRequest(destination: .account(account.id), forPipeline: false)
+                                }
+                            }
                             Button("Sửa / đổi token") {
                                 draftAccount = AccountDraft(account); accountError = ""; ownerPassword = ""; showingAccount = true
                             }
@@ -9661,6 +9885,18 @@ private struct AppView: View {
             .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 14))
     }
 
+    private var sessionDestinations: [(SessionDestination, String)] {
+        model.accounts.filter { $0.authType == "session" }.map { (.account($0.id), "Account \($0.name) (cả job approve)") }
+            + [(.newAccount, "Tạo account mới"), (.local, "Chỉ dùng trên máy này")]
+    }
+
+    private var defaultSessionDestination: SessionDestination {
+        let sessions = model.accounts.filter { $0.authType == "session" }
+        if let selected = sessions.first(where: { $0.id == model.pipelineConfig.selectedAccountId }) { return .account(selected.id) }
+        if sessions.count == 1 { return .account(sessions[0].id) }
+        return sessions.isEmpty ? .newAccount : .local
+    }
+
     private var accountForm: some View {
         VStack(spacing: 0) {
           Form {
@@ -9673,12 +9909,19 @@ private struct AppView: View {
             }
             if draftAccount.authType == "basic" { TextField("Username / email", text: $draftAccount.username) }
             if draftAccount.authType == "session" {
-                SecureField("Session Cookie (header 'cookie')", text: $draftAccount.cookie)
-                TextField("CSRF Token (x-csrftoken)", text: $draftAccount.csrfToken)
+                HStack {
+                    Button { showingAccountLogin = true } label: { Label("Đăng nhập để tự điền", systemImage: "person.badge.key") }
+                        .buttonStyle(.borderedProminent)
+                    if !accountSessionName.isEmpty {
+                        Label("Phiên của \(accountSessionName)", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(AppPalette.mint)
+                    }
+                }
+                SecureField(draftAccount.id == nil ? "Session Cookie" : "Cookie mới (để trống nếu giữ nguyên)", text: $draftAccount.cookie)
+                SecureField("CSRF Token (để trống nếu cookie có csrftoken)", text: $draftAccount.csrfToken)
             } else {
                 SecureField(draftAccount.id == nil ? "Token" : "Token mới (để trống nếu giữ nguyên)", text: $draftAccount.token)
             }
-            Text("Token được mã hóa trên server; không lưu trong UserDefaults hoặc file cấu hình Mac.").font(.caption).foregroundStyle(.secondary)
+            Text("Token được mã hóa trên server và trong kho bảo mật của máy này.").font(.caption).foregroundStyle(.secondary)
           }
           VStack(alignment: .leading, spacing: 10) {
             if !accountError.isEmpty {
@@ -9715,13 +9958,23 @@ private struct AppView: View {
                         (draftAccount.authType == "basic" && draftAccount.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ||
                         (draftAccount.id == nil && (
                             draftAccount.authType == "session"
-                                ? (draftAccount.cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draftAccount.csrfToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                ? draftAccount.cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 : draftAccount.token.isEmpty
                         ))
                     )
             }
           }.padding()
-        }.frame(width: 520, height: model.needsReauth ? 440 : 380)
+        }.frame(width: 520, height: model.needsReauth ? 490 : 430)
+        .onAppear { accountSessionName = "" }
+        .sheet(isPresented: $showingAccountLogin) {
+            BitbucketLoginSheet(network: model.bitbucketLoginSession) { session, identity, _ in
+                draftAccount.cookie = session.cookie
+                draftAccount.csrfToken = session.csrfToken
+                if draftAccount.name.isEmpty { draftAccount.name = "Bitbucket - \(identity.displayName)" }
+                accountSessionName = identity.displayName
+                return nil
+            }
+        }
     }
 
     private var jobs: some View {
@@ -10488,7 +10741,7 @@ private struct AppView: View {
                             Text("Xác thực nhanh:").font(.caption.bold()).foregroundStyle(.secondary)
                             HStack(spacing: 8) {
                                 Button {
-                                    showingLoginWebView = true
+                                    loginRequest = BitbucketLoginRequest()
                                 } label: {
                                     Label("Đăng nhập Bitbucket", systemImage: "safari.fill")
                                         .font(.caption.bold())
@@ -10496,7 +10749,7 @@ private struct AppView: View {
                                 .buttonStyle(.borderedProminent)
 
                                 Button {
-                                    model.parseAndApplyClipboard()
+                                    loginRequest = BitbucketLoginRequest(pasteFirst: true)
                                 } label: {
                                     Label("Dán Cookie", systemImage: "doc.on.clipboard")
                                         .font(.caption)
@@ -10524,6 +10777,8 @@ private struct AppView: View {
                                 .disabled(model.pipelineTesting)
 
                                 Button {
+                                    draftPipelineConfig = model.pipelineConfig
+                                    draftTeamsConfig = model.teamsConfig
                                     showingPipelineConfig = true
                                 } label: {
                                     Label("Cấu hình nâng cao", systemImage: "gearshape")
@@ -10740,25 +10995,19 @@ private struct AppView: View {
         }
         .alert("Chưa thiết lập xác thực Bitbucket", isPresented: $missingCredentialAlert) {
             Button("Đăng nhập Bitbucket trong App") {
-                showingLoginWebView = true
+                loginRequest = BitbucketLoginRequest()
             }
             Button("Dán từ Clipboard") {
-                model.parseAndApplyClipboard()
+                loginRequest = BitbucketLoginRequest(pasteFirst: true)
             }
             Button("Đóng", role: .cancel) {}
         } message: {
             Text("Tài khoản chưa có Cookie phiên làm việc hoặc Token! Vui lòng bấm 'Đăng nhập Bitbucket trong App' hoặc 'Dán từ Clipboard' để nạp xác thực trước khi Bật/Tắt Server.")
         }
-        .sheet(isPresented: $showingLoginWebView) {
-            BitbucketLoginSheet(isPresented: $showingLoginWebView) { cookie, csrf in
-                model.pipelineConfig.cookie = cookie
-                if !csrf.isEmpty { model.pipelineConfig.csrfToken = csrf }
-                if !model.pipelineConfig.selectedAccountId.isEmpty {
-                    model.saveCredentialsForAccount(model.pipelineConfig.selectedAccountId, cookie: cookie, csrf: csrf, token: model.pipelineConfig.token)
-                }
-                model.savePipelineConfig(model.pipelineConfig)
-                model.logConsole("✅ Đã tự động cập nhật Cookie & CSRF từ trình duyệt app!")
-                showingLoginWebView = false
+        .sheet(item: $loginRequest) { request in
+            BitbucketLoginSheet(network: model.bitbucketLoginSession, destinations: sessionDestinations,
+                                initial: request.destination ?? defaultSessionDestination, pasteFirst: request.pasteFirst) { session, identity, destination in
+                await model.saveBitbucketSession(session, identity: identity, to: destination, forPipeline: request.forPipeline)
             }
         }
         .alert(
@@ -11164,7 +11413,7 @@ private struct AppView: View {
             Divider()
             HStack(spacing: 12) {
                 Button {
-                    Task { await model.testPipelineConnection(config: draftPipelineConfig) }
+                    Task { await model.testPipelineConnection(config: model.resolvingAccountCredentials(draftPipelineConfig)) }
                 } label: {
                     if model.pipelineTesting {
                         ProgressView().controlSize(.small)
@@ -11182,7 +11431,7 @@ private struct AppView: View {
                 }
 
                 Button("Lưu cấu hình") {
-                    model.savePipelineConfig(draftPipelineConfig)
+                    model.applyPipelineDraft(draftPipelineConfig)
                     showingPipelineConfig = false
                 }
                 .buttonStyle(.borderedProminent)
