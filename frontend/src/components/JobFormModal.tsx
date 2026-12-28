@@ -653,6 +653,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             </div>
 
             <div className="pt-1">
+              <p className="mb-2 text-xs text-slate-600">Local Worker approves matching PRs once their source commit has a successful PR pipeline or deployment.</p>
               <label className="flex items-center gap-2 cursor-pointer p-2 rounded-lg bg-amber-50 border border-amber-200">
                 <input type="checkbox" checked={autoMergeOnSuccessfulBuild}
                   onChange={(e) => setAutoMergeOnSuccessfulBuild(e.target.checked)}

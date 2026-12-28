@@ -172,6 +172,7 @@ export interface GitCommitPayload {
   repoPath: string;
   message: string;
   amend?: boolean;
+  stash?: boolean;
 }
 
 export interface GitBranchSwitchPayload {

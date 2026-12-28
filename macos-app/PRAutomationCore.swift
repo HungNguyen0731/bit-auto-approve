@@ -171,6 +171,15 @@ final class PRReadClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
         }
         return object
     }
+    func startDeployment(_ request: URLRequest) async throws {
+        guard request.httpMethod == "POST", let url = request.url, url.scheme == "https",
+              ["bitbucket.org","api.bitbucket.org"].contains(url.host ?? ""), url.port == nil,
+              url.path.hasSuffix("/start"), url.query == nil, url.user == nil, url.password == nil,
+              request.httpBody == nil else { throw PRReadError() }
+        let (_, response) = try await (injected ?? owned).data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw PRReadError() }
+        guard http.statusCode == 202 else { throw PRReadError(status: http.statusCode) }
+    }
     static func safeRedirect(from: URL, to: URL) -> Bool {
         from.scheme == "https" && to.scheme == "https" && from.host == to.host && from.port == to.port && to.user == nil && to.password == nil
     }
@@ -179,13 +188,6 @@ final class PRReadClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
         completionHandler(nil)
     }
 }
-enum PRResumeAdapter {
-    enum Outcome { case unsupported }
-    // No documented step-resume contract exists in the reviewed public swagger.
-    // No mutation site or attempt ledger is exposed until that contract and a live test are approved.
-    static func evaluate(registered: Bool, fresh: Bool, open: Bool, pipeline: String, step: String) -> Outcome { .unsupported }
-}
-
 // Explicit user/account labels only. Never derive identity from credential material.
 enum PRIdentity {
     static func repository(_ raw: String) -> String? {
@@ -211,6 +213,27 @@ struct PRReadBudget {
 }
 
 enum PRMonitoringPolicy {
+    // Values are sorted newest first. Older successful runs must not mask a retry.
+    static func sharedBuild(_ values: [[String:Any]], branch: String, commit: String) -> Int? {
+        var seen = Set<Int>()
+        var passed: Int?
+        for pipeline in values {
+            guard let target = pipeline["target"] as? [String:Any],
+                  target["source"] as? String == branch,
+                  let destination = target["destination"] as? String,
+                  ["dev","qc","uat"].contains(destination.lowercased()),
+                  (target["commit"] as? [String:Any])?["hash"] as? String == commit,
+                  let id = (target["pullrequest"] as? [String:Any])?["id"] as? Int,
+                  seen.insert(id).inserted else { continue }
+            switch PRPipelineState.kind(pipeline["state"] as? [String:Any] ?? [:]) {
+            case .success: passed = passed ?? pipeline["build_number"] as? Int
+            case .stopped: continue
+            default: return nil
+            }
+        }
+        return passed
+    }
+
     static func isClosed(_ state: String) -> Bool { ["MERGED", "DECLINED", "SUPERSEDED"].contains(state) }
     static func fullInterval(kind: PRBuildKind) -> TimeInterval { [.success, .failed, .stopped].contains(kind) ? 60 : 15 }
     static func matches(target: [String:Any], commit: String, branch: String, number: Int) -> Bool {
@@ -273,5 +296,131 @@ final class PRStoppedStepClient: NSObject, URLSessionTaskDelegate, @unchecked Se
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+struct DeploymentGroup: Hashable, Codable {
+    let repo: String
+    let branch: String
+    let commit: String
+}
+
+struct DeploymentCandidate {
+    let group: DeploymentGroup
+    let pr: Int
+    let destination: String
+    let pipeline: UUID
+    let number: Int
+    let step: UUID
+    var label: String { "\(group.repo) · \(group.branch) · \(group.commit.prefix(10)) → \(destination) · PR #\(pr) · build #\(number)" }
+
+    static func eligibleStep(_ step: [String:Any]) -> UUID? {
+        guard let state = step["state"] as? [String:Any], state["name"] as? String == "PENDING",
+              let stage = (state["stage"] as? [String:Any])?["name"] as? String,
+              ["PAUSED","HALTED"].contains(stage),
+              let raw = step["uuid"] as? String else { return nil }
+        let trigger = (step["trigger"] as? [String:Any])?["name"] as? String ?? step["trigger"] as? String
+        guard trigger?.uppercased() != "MANUAL", step["manual"] as? Bool != true,
+              stage == "HALTED" || trigger?.uppercased() == "AUTOMATIC" || step["deployment_environment"] is [String:Any]
+        else { return nil }
+        return UUID(uuidString: raw.trimmingCharacters(in: CharacterSet(charactersIn: "{}")))
+    }
+
+    func matches(_ detail: [String:Any]) -> Bool {
+        guard detail["id"] as? Int == pr, detail["state"] as? String == "OPEN",
+              detail["draft"] as? Bool != true, detail["queued"] as? Bool != true,
+              let source = detail["source"] as? [String:Any],
+              let dest = detail["destination"] as? [String:Any],
+              (source["repository"] as? [String:Any])?["full_name"] as? String == group.repo,
+              (source["branch"] as? [String:Any])?["name"] as? String == group.branch,
+              (dest["branch"] as? [String:Any])?["name"] as? String == destination,
+              let hash = (source["commit"] as? [String:Any])?["hash"] as? String else { return false }
+        return hash.count >= 12 && group.commit.hasPrefix(hash)
+    }
+}
+
+struct DeploymentHistory: Codable {
+    var sent = Set<DeploymentGroup>()
+    var last: Date?
+    func available(at now: Date) -> Bool { last.map { now.timeIntervalSince($0) >= 30 } ?? true }
+    mutating func reserve(_ key: DeploymentGroup, at now: Date) -> Bool {
+        guard available(at: now), sent.insert(key).inserted else { return false }
+        last = now
+        return true
+    }
+    static func read(_ file: URL) throws -> Self {
+        guard FileManager.default.fileExists(atPath: file.path) else { return Self() }
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+    }
+    static func claim(_ key: DeploymentGroup, file: URL, now: Date) throws -> Bool {
+        let fd = open(file.path + ".lock", O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw PRReadError(message: "Không mở được khóa hàng đợi") }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return false }
+        var history = try read(file)
+        guard history.reserve(key, at: now) else { return false }
+        try JSONEncoder().encode(history).write(to: file, options: .atomic)
+        return true
+    }
+}
+
+struct WorkspaceReview {
+    let key: PRKey
+    let branch: String
+    let destination: String
+    let hash: String
+
+    init?(_ row: [String:Any], workspace: String) {
+        guard row["state"] as? String == "OPEN", row["queued"] as? Bool != true,
+              row["draft"] as? Bool != true, let id = row["id"] as? Int, id > 0,
+              let src = row["source"] as? [String:Any], let dst = row["destination"] as? [String:Any],
+              let repo = (dst["repository"] as? [String:Any])?["full_name"] as? String,
+              PRIdentity.repository(repo) == repo, repo.hasPrefix(workspace + "/"),
+              (src["repository"] as? [String:Any])?["full_name"] as? String == repo,
+              let source = (src["branch"] as? [String:Any])?["name"] as? String, !source.isEmpty,
+              let dest = (dst["branch"] as? [String:Any])?["name"] as? String,
+              ["dev","qc","uat"].contains(dest.lowercased()),
+              let commit = (src["commit"] as? [String:Any])?["hash"] as? String,
+              (12...40).contains(commit.count), commit.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        key = PRKey(repository: repo, number: id)
+        branch = source
+        destination = dest
+        hash = commit.lowercased()
+    }
+}
+
+struct WorkspaceSession {
+    let workspace: String
+    let reviewer: UUID
+    let cookie: String
+    let csrf: String
+
+    func request(_ url: URL) throws -> URLRequest {
+        guard url.scheme == "https", url.host == "bitbucket.org", url.port == nil,
+              url.user == nil, url.password == nil, url.path.hasPrefix("/!api/"),
+              !cookie.isEmpty, !csrf.isEmpty, !cookie.contains(where: \.isNewline), !csrf.contains(where: \.isNewline)
+        else { throw PRReadError(message: "Cần Cookie và CSRF hợp lệ. Đăng nhập lại Bitbucket trong GitPulse.") }
+        var req = URLRequest(url: url)
+        req.httpShouldHandleCookies = false
+        req.httpMethod = "GET"
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.setValue(csrf, forHTTPHeaderField: "X-CSRFToken")
+        req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        req.setValue("frontbucket", forHTTPHeaderField: "X-Bitbucket-Frontend")
+        req.setValue("https://bitbucket.org", forHTTPHeaderField: "Origin")
+        req.setValue("https://bitbucket.org/\(workspace)/workspace/pull-requests/", forHTTPHeaderField: "Referer")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        return req
+    }
+
+    func reviews(page: Int) throws -> URLRequest {
+        let fields = "-values.closed_by,-values.description,-values.summary,-values.rendered,-values.properties,-values.reason,-values.reviewers,-values.participants.user.nickname,+values.destination.branch.name,+values.destination.repository.full_name,+values.destination.repository.name,+values.destination.repository.uuid,+values.destination.repository.links.self.href,+values.destination.repository.links.html.href,+values.source.branch.name,+values.source.repository.full_name,+values.source.repository.name,+values.source.repository.uuid,+values.source.repository.links.self.href,+values.source.repository.links.html.href,+values.source.commit.hash,+values.ai_contribution"
+        let filter = "state=\"OPEN\" AND queued=false AND reviewers.uuid=\"\(reviewer.uuidString.lowercased())\""
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        guard page > 0, PRIdentity.repository(workspace + "/repo") == workspace + "/repo",
+              let f = fields.addingPercentEncoding(withAllowedCharacters: allowed),
+              let q = filter.addingPercentEncoding(withAllowedCharacters: allowed),
+              let url = URL(string: "https://bitbucket.org/!api/internal/workspaces/\(workspace)/pullrequests/?fields=\(f)&page=\(page)&pagelen=20&q=\(q)") else { throw PRReadError() }
+        return try request(url)
     }
 }

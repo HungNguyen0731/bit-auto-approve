@@ -20,6 +20,7 @@ import {
   Loader2,
   Code2,
   ArrowUpCircle,
+  Archive,
 } from 'lucide-react';
 
 interface GitSourceTreeFileStatusProps {
@@ -30,7 +31,7 @@ interface GitSourceTreeFileStatusProps {
   onStage: (paths?: string[], all?: boolean) => void;
   onUnstage: (paths?: string[], all?: boolean) => void;
   onDiscard: (paths?: string[], all?: boolean) => void;
-  onCommit: (payload: { message: string; amend?: boolean; pushImmediately?: boolean; stagePaths?: string[] }) => void;
+  onCommit: (payload: { message: string; amend?: boolean; pushImmediately?: boolean; stagePaths?: string[]; stash?: boolean }) => void;
   isStaging?: boolean;
   isCommitting?: boolean;
   isDiffLoading?: boolean;
@@ -58,6 +59,7 @@ export const GitSourceTreeFileStatus: React.FC<GitSourceTreeFileStatusProps> = (
   const [commitMessage, setCommitMessage] = useState('');
   const [isAmend, setIsAmend] = useState(false);
   const [pushImmediately, setPushImmediately] = useState(true);
+  const [stashOnCommit, setStashOnCommit] = useState(false);
   const [selectedUnstagedPaths, setSelectedUnstagedPaths] = useState<Set<string>>(new Set());
   const [activeMenuFile, setActiveMenuFile] = useState<string | null>(null);
 
@@ -70,7 +72,9 @@ export const GitSourceTreeFileStatus: React.FC<GitSourceTreeFileStatusProps> = (
   const validSelectedUnstaged = unstagedFiles
     .filter((f) => selectedUnstagedPaths.has(f.path))
     .map((f) => f.path);
-  const totalFilesToCommit = stagedFiles.length + validSelectedUnstaged.length;
+  const totalFilesToCommit = stashOnCommit
+    ? stagedFiles.length + unstagedFiles.length
+    : stagedFiles.length + validSelectedUnstaged.length;
 
   // All pending files merged
   const allPendingFiles: Array<GitStatusFile & { isStaged: boolean }> = [
@@ -133,7 +137,8 @@ export const GitSourceTreeFileStatus: React.FC<GitSourceTreeFileStatusProps> = (
       message: commitMessage.trim(),
       amend: isAmend,
       pushImmediately,
-      stagePaths: validSelectedUnstaged,
+      stagePaths: stashOnCommit ? undefined : validSelectedUnstaged,
+      stash: stashOnCommit,
     });
     setSelectedUnstagedPaths(new Set());
     setCommitMessage('');
@@ -626,6 +631,20 @@ export const GitSourceTreeFileStatus: React.FC<GitSourceTreeFileStatusProps> = (
                   <span className="font-mono text-blue-600 font-semibold">
                     {status?.branch || 'current branch'}
                   </span>
+                </span>
+              </label>
+
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={stashOnCommit}
+                  onChange={(e) => setStashOnCommit(e.target.checked)}
+                  disabled={isCommitting}
+                  className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                />
+                <span className="flex items-center gap-1 text-amber-700 font-medium">
+                  <Archive className="w-3.5 h-3.5 text-amber-600" />
+                  Stash lại theo commit (gồm cả unstage & stage)
                 </span>
               </label>
 

@@ -110,6 +110,7 @@ export class WorkerExecutor {
     let failed = 0;
     let alreadyApproved = 0;
     const repositoriesSeen = new Set<string>();
+    const checksBySource = new Map<string, Awaited<ReturnType<BitbucketCloudClient['getCommitChecks']>>>();
     let rateLimitReason: string | undefined;
     let rateLimitRetryAfterSeconds: number | undefined;
 
@@ -156,11 +157,6 @@ export class WorkerExecutor {
         if (!evaluation.matched) {
           skipped++;
           flowStep = 'MATCH_PR';
-        } else if (lease.job.dryRun) {
-          status = evaluation.isAlreadyApproved ? 'ALREADY_APPROVED' : 'DRY_RUN';
-          flowStep = 'APPROVE';
-          if (evaluation.isAlreadyApproved) alreadyApproved++;
-          else wouldApprove++;
         } else {
           // Emit MATCH_PR event
           const matchLog = this.toLog(
@@ -184,7 +180,7 @@ export class WorkerExecutor {
               pullRequest,
               ++sequence,
               'CHECKING_CI',
-              [`Checking CI build status for commit ${commitHash ? commitHash.slice(0, 10) : 'unknown'}`],
+              [`Checking PR pipelines and deployment for commit ${commitHash ? commitHash.slice(0, 10) : 'unknown'}`],
               undefined,
               undefined,
               'CHECK_CI'
@@ -192,17 +188,29 @@ export class WorkerExecutor {
             logs.push(checkingCiLog);
             if (onProgress) await onProgress(checkingCiLog);
 
-            const build = commitHash
-              ? await client.getCommitBuildStatus(repository, commitHash) : 'PENDING';
-            if (build !== 'SUCCESSFUL') {
+            const source = pullRequest.sourceBranch.name;
+            const key = JSON.stringify([repoFullName, source, commitHash]);
+            let checks = checksBySource.get(key);
+            if (commitHash && !checks) {
+              checks = await client.getCommitChecks(repository, commitHash, source);
+              checksBySource.set(key, checks);
+            }
+            const evidence = checks?.pipeline || (commitHash && await client.hasSuccessfulDeployment(repository, commitHash)
+              ? 'Deployment' : undefined);
+            if (evidence) evaluation.reasons.push(`${evidence} passed for ${commitHash}`);
+            if (!evidence) {
               status = 'SKIPPED';
               flowStep = 'CHECK_CI';
               skipped++;
-              failureReason = `Source commit CI is ${build.toLowerCase()}; approval and merge require success`;
+              failureReason = `No successful PR pipeline or deployment found for source commit ${commitHash || "unknown"}`;
             } else if (evaluation.isAlreadyApproved) {
               status = 'ALREADY_APPROVED';
               flowStep = 'APPROVE';
               alreadyApproved++;
+            } else if (lease.job.dryRun) {
+              status = 'DRY_RUN';
+              flowStep = 'APPROVE';
+              wouldApprove++;
             } else {
               await client.approvePullRequest(repository, pullRequest.id);
               status = 'APPROVED';
@@ -223,24 +231,33 @@ export class WorkerExecutor {
               if (onProgress) await onProgress(approveLog);
             }
 
-            if (lease.job.autoMergeOnSuccessfulBuild && build === 'SUCCESSFUL') {
+            if (evidence && commitHash && !lease.job.dryRun && lease.job.autoMergeOnSuccessfulBuild) {
               const mergeBranches = lease.job.rules.mergeTargetBranches || [];
               if (!mergeBranches.some((branch) => matchesPattern(pullRequest.targetBranch.name, branch))) {
                 failureReason = `Merge not allowed for target branch '${pullRequest.targetBranch.name}'`;
               } else {
-                const fresh = await client.getPullRequest(repository, pullRequest.id);
-                const freshEvaluation = RuleFilteringEngine.evaluate(fresh, lease.job.rules, currentUser);
-                if (fresh.state !== 'OPEN' || fresh.sourceBranch.commitHash !== commitHash ||
-                    !freshEvaluation.matched || !freshEvaluation.isAlreadyApproved ||
-                    !mergeBranches.some((branch) => matchesPattern(fresh.targetBranch.name, branch))) {
-                  failureReason = 'Merge deferred: PR, source commit, rules, or Bitbucket approval changed after the scan';
+                const ci = checks?.ci ?? 'PENDING';
+                if (ci !== 'SUCCESSFUL') {
+                  failureReason = ci === 'STOPPED'
+                    ? 'Merge deferred: stopped builds remain on this commit, no failed or running builds'
+                    : ci === 'FAILED' ? 'Merge deferred: a build failed' : 'Merge deferred: CI still pending or unavailable';
+                } else if (checks?.pipeline && !await client.hasSuccessfulDeployment(repository, commitHash)) {
+                  failureReason = 'Merge deferred: PR pipeline passed but deployment has not succeeded';
                 } else {
-                  // Duplicate CI re-check removed: commitHash is validated identical and CI build was already confirmed SUCCESSFUL
-                  await client.mergePullRequest(repository, pullRequest.id);
-                  status = 'MERGED';
-                  flowStep = 'MERGE';
-                  merged++;
-                  failureReason = undefined;
+                  const fresh = await client.getPullRequest(repository, pullRequest.id);
+                  const freshEvaluation = RuleFilteringEngine.evaluate(fresh, lease.job.rules, currentUser);
+                  if (fresh.state !== 'OPEN' || fresh.sourceBranch.commitHash !== commitHash ||
+                      !freshEvaluation.matched || !freshEvaluation.isAlreadyApproved ||
+                      !mergeBranches.some((branch) => matchesPattern(fresh.targetBranch.name, branch))) {
+                    failureReason = 'Merge deferred: PR, source commit, rules, or Bitbucket approval changed after the scan';
+                  } else {
+                    // Duplicate CI re-check removed: commitHash is validated identical and CI build was already confirmed SUCCESSFUL
+                    await client.mergePullRequest(repository, pullRequest.id);
+                    status = 'MERGED';
+                    flowStep = 'MERGE';
+                    merged++;
+                    failureReason = undefined;
+                  }
                 }
               }
             }

@@ -462,7 +462,7 @@ export async function registerGitRoutes(
     }
 
     try {
-      const res = await gitService.commit(repoPath, message, req.body.amend);
+      const res = await gitService.commit(repoPath, message, req.body.amend, req.body.stash);
       return reply.send({
         success: true,
         data: res,

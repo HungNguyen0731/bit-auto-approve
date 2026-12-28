@@ -692,15 +692,25 @@ export class GitService {
   }
 
   /**
-   * Creates a new git commit with message and optional amend
+   * Creates a new git commit with message and optional amend or stashFirst
    */
   async commit(
     repoPath: string,
     message: string,
-    amend?: boolean
+    amend?: boolean,
+    stashFirst?: boolean
   ): Promise<{ success: boolean; commitHash: string }> {
     if (!message || !message.trim()) {
       throw new Error('Commit message cannot be empty');
+    }
+
+    if (stashFirst) {
+      const status = await this.getWorkingTreeStatus(repoPath);
+      if (!status.isClean) {
+        await this.executeGit(['stash', 'push', '-u', '-m', `Stash before commit: ${message.trim()}`], repoPath);
+        await this.executeGit(['stash', 'apply'], repoPath);
+        await this.executeGit(['add', '-A'], repoPath);
+      }
     }
 
     const args = ['commit', '-m', message.trim()];

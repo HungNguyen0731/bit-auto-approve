@@ -108,28 +108,93 @@ describe('WorkerExecutor Session Auth and CI Optimization Tests', () => {
     assert.equal(config.csrfToken, 'saved-csrf');
   });
 
-  it('executes approve and merge without duplicate CI status checks', async () => {
-    const executor = new WorkerExecutor();
-    const pool = mockAgent.get('https://bitbucket.org');
+  for (const scenario of ['merge', 'siblings', 'failed deployment', 'dry run', 'pending CI', 'stopped siblings', 'pipeline only']) {
+    it(`checks PR pipeline or deployment before approving: ${scenario}`, async () => {
+      const executor = new WorkerExecutor();
+      const pool = mockAgent.get('https://bitbucket.org');
 
-    // 1. /user
-    pool.intercept({ path: '/!api/2.0/user', method: 'GET' }).reply(200, {
-      account_id: 'acc-123',
-      nickname: 'approver-bot',
-      display_name: 'Approver Bot',
-    }, { headers: { 'content-type': 'application/json' } });
+      // 1. /user
+      pool.intercept({ path: '/!api/2.0/user', method: 'GET' }).reply(200, {
+        account_id: 'acc-123',
+        nickname: 'approver-bot',
+        display_name: 'Approver Bot',
+      }, { headers: { 'content-type': 'application/json' } });
 
-    // 2. /user/workspaces
-    pool.intercept({ path: '/!api/2.0/user/workspaces?pagelen=100', method: 'GET' }).reply(200, {
-      values: [{ workspace: { slug: 'my-ws', name: 'My WS', uuid: '{ws-1}' } }],
-    }, { headers: { 'content-type': 'application/json' } });
+      // 2. /user/workspaces
+      pool.intercept({ path: '/!api/2.0/user/workspaces?pagelen=100', method: 'GET' }).reply(200, {
+        values: [{ workspace: { slug: 'my-ws', name: 'My WS', uuid: '{ws-1}' } }],
+      }, { headers: { 'content-type': 'application/json' } });
 
-    // 3. listWorkspaceOpenPullRequests
-    pool.intercept({
-      path: /^\/!api\/internal\/workspaces\/my-ws\/pullrequests/,
-      method: 'GET',
-    }).reply(200, {
-      values: [{
+      // 3. listWorkspaceOpenPullRequests
+      pool.intercept({
+        path: /^\/!api\/internal\/workspaces\/my-ws\/pullrequests/,
+        method: 'GET',
+      }).reply(200, {
+        values: (scenario === 'siblings' ? [101, 102, 103] : [101]).map(id => ({
+          id,
+          title: 'Feature: optimize pacing',
+          state: 'OPEN',
+          author: { account_id: 'dev-1', nickname: 'dev1', display_name: 'Dev One' },
+          destination: {
+            repository: { full_name: 'my-ws/my-repo', slug: 'my-repo' },
+            branch: { name: id === 101 ? 'main' : 'qc' },
+          },
+          source: {
+            branch: { name: 'feature/pacing' },
+            commit: { hash: id === 103 ? '111111111111' : 'abcdef123456' },
+          },
+          participants: [],
+        })),
+      }, { headers: { 'content-type': 'application/json' } });
+
+      if (scenario !== 'stopped siblings') pool.intercept({ path: '/!api/2.0/repositories/my-ws/my-repo/deployments?pagelen=100' })
+        .reply(200, { values: [{
+          release: { commit: { hash: 'abcdef123456'.padEnd(40, '0') } },
+          state: { name: 'COMPLETED', status: { name: ['failed deployment', 'pipeline only'].includes(scenario) ? 'FAILED' : 'SUCCESSFUL' } },
+        }] }, { headers: { 'content-type': 'application/json' } });
+      if (scenario === 'siblings') {
+        pool.intercept({ path: '/!api/2.0/repositories/my-ws/my-repo/pullrequests/102/approve', method: 'POST' })
+          .reply(200, { status: 'APPROVED' }, { headers: { 'content-type': 'application/json' } });
+      }
+      if (scenario === 'siblings') {
+        pool.intercept({ path: '/!api/2.0/repositories/my-ws/my-repo/commit/111111111111/statuses?pagelen=100' })
+          .reply(200, { values: [] }, { headers: { 'content-type': 'application/json' } });
+      }
+      let commitStatusCallCount = 0;
+      pool.intercept({
+        path: '/!api/2.0/repositories/my-ws/my-repo/commit/abcdef123456/statuses?pagelen=100',
+        method: 'GET',
+      }).reply(200, () => {
+        commitStatusCallCount++;
+        return {
+          values: scenario === 'stopped siblings' ? [
+            { key: 'pr-dev', name: 'Pipeline - pullrequests: feature/*', state: 'SUCCESSFUL', url: 'https://bitbucket.org/my-ws/my-repo/pipelines/results/42' },
+            { key: 'pr-qc', state: 'STOPPED' },
+            { key: 'pr-uat', state: 'STOPPED' },
+            { key: 'SonarCloud', state: 'SUCCESSFUL' },
+          ] : [{
+            key: 'ci/build', name: scenario === 'pipeline only' ? 'Pipeline - pullrequests: feature/*' : 'SonarCloud',
+            state: scenario === 'pending CI' ? 'INPROGRESS' : 'SUCCESSFUL',
+            updated_on: new Date().toISOString(),
+          }],
+        };
+      }, { headers: { 'content-type': 'application/json' } });
+
+      // 5. approvePullRequest
+      let approveCalled = false;
+      pool.intercept({
+        path: '/!api/2.0/repositories/my-ws/my-repo/pullrequests/101/approve',
+        method: 'POST',
+      }).reply(200, () => {
+        approveCalled = true;
+        return { status: 'APPROVED' };
+      }, { headers: { 'content-type': 'application/json' } });
+
+      // 6. fresh getPullRequest
+      pool.intercept({
+        path: '/!api/2.0/repositories/my-ws/my-repo/pullrequests/101',
+        method: 'GET',
+      }).reply(200, {
         id: 101,
         title: 'Feature: optimize pacing',
         state: 'OPEN',
@@ -142,130 +207,94 @@ describe('WorkerExecutor Session Auth and CI Optimization Tests', () => {
           branch: { name: 'feature/pacing' },
           commit: { hash: 'abcdef123456' },
         },
-        participants: [],
-      }],
-    }, { headers: { 'content-type': 'application/json' } });
-
-    // 4. getCommitBuildStatus - Track call count
-    let commitStatusCallCount = 0;
-    pool.intercept({
-      path: '/!api/2.0/repositories/my-ws/my-repo/commit/abcdef123456/statuses?pagelen=100',
-      method: 'GET',
-    }).reply(200, () => {
-      commitStatusCallCount++;
-      return {
-        values: [{
-          key: 'ci/build',
-          state: 'SUCCESSFUL',
-          updated_on: new Date().toISOString(),
+        participants: [{
+          user: { account_id: 'acc-123', nickname: 'approver-bot' },
+          approved: true,
         }],
-      };
-    }, { headers: { 'content-type': 'application/json' } });
+      }, { headers: { 'content-type': 'application/json' } });
 
-    // 5. approvePullRequest
-    let approveCalled = false;
-    pool.intercept({
-      path: '/!api/2.0/repositories/my-ws/my-repo/pullrequests/101/approve',
-      method: 'POST',
-    }).reply(200, () => {
-      approveCalled = true;
-      return { status: 'APPROVED' };
-    }, { headers: { 'content-type': 'application/json' } });
+      // 7. mergePullRequest
+      let mergeCalled = false;
+      pool.intercept({
+        path: '/!api/2.0/repositories/my-ws/my-repo/pullrequests/101/merge?async=true',
+        method: 'POST',
+      }).reply(200, () => {
+        mergeCalled = true;
+        return { state: 'MERGED' };
+      }, { headers: { 'content-type': 'application/json' } });
 
-    // 6. fresh getPullRequest
-    pool.intercept({
-      path: '/!api/2.0/repositories/my-ws/my-repo/pullrequests/101',
-      method: 'GET',
-    }).reply(200, {
-      id: 101,
-      title: 'Feature: optimize pacing',
-      state: 'OPEN',
-      author: { account_id: 'dev-1', nickname: 'dev1', display_name: 'Dev One' },
-      destination: {
-        repository: { full_name: 'my-ws/my-repo', slug: 'my-repo' },
-        branch: { name: 'main' },
-      },
-      source: {
-        branch: { name: 'feature/pacing' },
-        commit: { hash: 'abcdef123456' },
-      },
-      participants: [{
-        user: { account_id: 'acc-123', nickname: 'approver-bot' },
-        approved: true,
-      }],
-    }, { headers: { 'content-type': 'application/json' } });
-
-    // 7. mergePullRequest
-    let mergeCalled = false;
-    pool.intercept({
-      path: '/!api/2.0/repositories/my-ws/my-repo/pullrequests/101/merge?async=true',
-      method: 'POST',
-    }).reply(200, () => {
-      mergeCalled = true;
-      return { state: 'MERGED' };
-    }, { headers: { 'content-type': 'application/json' } });
-
-    const lease: ExecutionLease = {
-      executionId: 'exec-3',
-      idempotencyKey: 'idemp-3',
-      jobId: 'job-3',
-      jobRevision: '1',
-      workerId: 'worker-1',
-      trigger: 'MANUAL',
-      status: 'LEASED',
-      scheduledFor: new Date().toISOString(),
-      createdAt: new Date().toISOString(),
-      lastSequence: 0,
-      job: {
-        id: 'job-3',
-        name: 'Auto Merge Job',
-        rules: {
-          repositories: ['my-ws/my-repo'],
-          authorWhitelist: ['dev1'],
-          targetBranches: ['main'],
-          mergeTargetBranches: ['main'],
-          excludeSelf: true,
-          ignoreDrafts: true,
-          ignoreWithConflicts: true,
+      const lease: ExecutionLease = {
+        executionId: 'exec-3',
+        idempotencyKey: 'idemp-3',
+        jobId: 'job-3',
+        jobRevision: '1',
+        workerId: 'worker-1',
+        trigger: 'MANUAL',
+        status: 'LEASED',
+        scheduledFor: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        lastSequence: 0,
+        job: {
+          id: 'job-3',
+          name: 'Auto Merge Job',
+          rules: {
+            repositories: ['my-ws/my-repo'],
+            authorWhitelist: ['dev1'],
+            targetBranches: ['main', 'qc'],
+            mergeTargetBranches: ['main'],
+            excludeSelf: true,
+            ignoreDrafts: true,
+            ignoreWithConflicts: true,
+          },
+          intervalSeconds: 60,
+          dryRun: scenario === 'dry run',
+          autoMergeOnSuccessfulBuild: scenario !== 'siblings',
         },
-        intervalSeconds: 60,
-        dryRun: false,
-        autoMergeOnSuccessfulBuild: true,
-      },
-      bitbucketConfig: {
-        serverType: 'cloud',
-        baseUrl: 'https://bitbucket.org/!api/2.0',
-        authType: 'session',
-        cookie: 'cloud.session.token=xyz',
-        csrfToken: 'csrf-123',
-      },
-    };
+        bitbucketConfig: {
+          serverType: 'cloud',
+          baseUrl: 'https://bitbucket.org/!api/2.0',
+          authType: 'session',
+          cookie: 'cloud.session.token=xyz',
+          csrfToken: 'csrf-123',
+        },
+      };
 
-    const progressSteps: string[] = [];
-    const result = await executor.execute(
-      lease,
-      JSON.stringify({
-        cookie: 'cloud.session.token=xyz',
-        csrfToken: 'csrf-123',
-      }),
-      (entry) => {
-        if (entry.flowStep) progressSteps.push(entry.flowStep);
+      const progressSteps: string[] = [];
+      const result = await executor.execute(
+        lease,
+        JSON.stringify({
+          cookie: 'cloud.session.token=xyz',
+          csrfToken: 'csrf-123',
+        }),
+        (entry) => {
+          if (entry.flowStep) progressSteps.push(entry.flowStep);
+        }
+      );
+
+      assert.equal(result.summary.status, 'COMPLETED');
+      const expected = ['failed deployment', 'dry run'].includes(scenario) ? 0 : scenario === 'siblings' ? 2 : 1;
+      assert.equal(result.summary.approved, expected);
+      assert.equal(result.summary.skipped, ['siblings', 'failed deployment'].includes(scenario) ? 1 : 0);
+      assert.equal(result.summary.wouldApprove, scenario === 'dry run' ? 1 : 0);
+      assert.equal(approveCalled, expected > 0);
+      assert.equal(mergeCalled, scenario === 'merge');
+      assert.equal(result.summary.merged, scenario === 'merge' ? 1 : 0);
+      assert.equal(commitStatusCallCount, 1);
+      if (scenario === 'pipeline only') {
+        assert.ok(result.logs.some(log => log.failureReason?.includes('deployment has not succeeded')));
       }
-    );
+      if (scenario === 'stopped siblings') {
+        assert.ok(result.logs.some(log => log.failureReason?.includes('stopped builds remain')));
+        assert.ok(result.logs.some(log => log.matchedConditions?.some(reason => reason.includes('Pipeline - pullrequests: feature/* passed'))));
+      }
+      if (scenario !== 'merge') return;
 
-    assert.equal(result.summary.status, 'COMPLETED');
-    assert.equal(result.summary.approved, 1);
-    assert.equal(result.summary.merged, 1);
-    assert.equal(approveCalled, true);
-    assert.equal(mergeCalled, true);
-    // VERIFY OPTIMIZATION: getCommitBuildStatus was called only ONCE!
-    assert.equal(commitStatusCallCount, 1, 'getCommitBuildStatus must be called only once without duplicate check');
-
-    // VERIFY REALTIME FLOW STEPS:
-    assert.ok(progressSteps.includes('SCAN_REPO'), 'Emitted SCAN_REPO flow step');
-    assert.ok(progressSteps.includes('MATCH_PR'), 'Emitted MATCH_PR flow step');
-    assert.ok(progressSteps.includes('CHECK_CI'), 'Emitted CHECK_CI flow step');
-    assert.ok(progressSteps.includes('APPROVE'), 'Emitted APPROVE flow step');
-    assert.ok(progressSteps.includes('MERGE'), 'Emitted MERGE flow step');
-  });
+      // VERIFY REALTIME FLOW STEPS:
+      assert.ok(progressSteps.includes('SCAN_REPO'), 'Emitted SCAN_REPO flow step');
+      assert.ok(progressSteps.includes('MATCH_PR'), 'Emitted MATCH_PR flow step');
+      assert.ok(progressSteps.includes('CHECK_CI'), 'Emitted CHECK_CI flow step');
+      assert.ok(progressSteps.includes('APPROVE'), 'Emitted APPROVE flow step');
+      assert.ok(progressSteps.includes('MERGE'), 'Emitted MERGE flow step');
+    });
+  }
 });

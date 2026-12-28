@@ -200,6 +200,32 @@ describe('Git Engine & REST APIs', () => {
       fs.unlinkSync(path.join(repo2Path, 'stash-test.txt'));
       execFileSync('git', ['reset', 'HEAD'], { cwd: repo2Path });
     });
+
+    it('supports commit with stashFirst option to backup both staged and unstaged files before commit', async () => {
+      // Create staged and unstaged changes
+      const stagedFile = path.join(repo2Path, 'staged-file.txt');
+      const unstagedFile = path.join(repo2Path, 'unstaged-file.txt');
+      fs.writeFileSync(stagedFile, 'content 1\n');
+      fs.writeFileSync(unstagedFile, 'content 2\n');
+
+      await gitService.stage(repo2Path, ['staged-file.txt']);
+
+      // Call commit with stashFirst = true
+      const commitRes = await gitService.commit(repo2Path, 'Commit with stashFirst', false, true);
+      assert.ok(commitRes.commitHash);
+
+      // Stash was created and recorded
+      const stashes = await gitService.getStashes(repo2Path);
+      assert.ok(stashes.length >= 1);
+      assert.ok(stashes[0].message.includes('Stash before commit: Commit with stashFirst'));
+
+      // Both files were committed and working tree is clean
+      const status = await gitService.getWorkingTreeStatus(repo2Path);
+      assert.equal(status.isClean, true);
+      assert.equal(status.staged.length, 0);
+      assert.equal(status.unstaged.length, 0);
+      assert.equal(status.untracked.length, 0);
+    });
   });
 
   describe('Fastify REST API Endpoints', () => {

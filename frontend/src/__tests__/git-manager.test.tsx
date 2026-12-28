@@ -391,6 +391,42 @@ describe('Git Manager Frontend Components', () => {
         })
       );
     });
+
+    it('supports stash before commit checkbox to stash all files (staged and unstaged)', () => {
+      const onCommit = vi.fn();
+      render(
+        <GitStagingPanel
+          status={mockWorkingTreeStatus}
+          selectedFile={null}
+          onSelectFile={vi.fn()}
+          onStage={vi.fn()}
+          onUnstage={vi.fn()}
+          onDiscard={vi.fn()}
+          onCommit={onCommit}
+        />
+      );
+
+      // Check the stash checkbox
+      const stashCheckbox = screen.getByLabelText(/stash lại theo commit/i);
+      fireEvent.click(stashCheckbox);
+
+      // Button should now reflect all files (2 staged + 1 unstaged + 1 untracked = 4)
+      expect(screen.getByRole('button', { name: /commit.*\(4\)/i })).toBeInTheDocument();
+
+      // Enter commit message
+      const commitInput = screen.getByPlaceholderText(/write a clear commit message/i);
+      fireEvent.change(commitInput, { target: { value: 'feat: stash before commit' } });
+
+      const commitBtn = screen.getByRole('button', { name: /commit.*\(4\)/i });
+      fireEvent.click(commitBtn);
+
+      expect(onCommit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'feat: stash before commit',
+          stash: true,
+        })
+      );
+    });
   });
 
   describe('4. GitDiffViewer Component', () => {

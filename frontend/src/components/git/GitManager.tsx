@@ -441,22 +441,25 @@ export const GitManager: React.FC<GitManagerProps> = ({
     amend,
     pushImmediately,
     stagePaths,
+    stash,
   }: {
     message: string;
     amend?: boolean;
     pushImmediately?: boolean;
     stagePaths?: string[];
+    stash?: boolean;
   }) => {
     if (!selectedRepo) return;
     setIsCommitting(true);
     try {
-      if (stagePaths && stagePaths.length > 0) {
+      if (!stash && stagePaths && stagePaths.length > 0) {
         await gitApi.stageFiles({ repoPath: selectedRepo.path, paths: stagePaths });
       }
       const res = await gitApi.commit({
         repoPath: selectedRepo.path,
         message,
         amend,
+        stash,
       });
       const activeBranch = status?.branch || selectedRepo.currentBranch;
       if (pushImmediately) {
@@ -471,7 +474,7 @@ export const GitManager: React.FC<GitManagerProps> = ({
       toast(
         'success',
         amend ? (pushImmediately ? 'Commit Amended & Pushed' : 'Commit Amended') : (pushImmediately ? 'Commit & Pushed' : 'Commit Created'),
-        `Branch: ${activeBranch}${res.commitHash ? ` (${res.commitHash.slice(0, 7)})` : ''}`
+        `Branch: ${activeBranch}${res.commitHash ? ` (${res.commitHash.slice(0, 7)})` : ''}${stash ? ' [Stash backup created]' : ''}`
       );
     } catch (err: any) {
       toast('error', 'Commit/Push Failed', err.message);

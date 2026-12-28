@@ -58,13 +58,13 @@ function getFlowSteps(entry: WorkerLogEntry): StepState[] {
       matchStatus = 'completed';
       matchDetail = 'Rules matched';
       ciStatus = 'in_progress';
-      ciDetail = 'Querying commit build status...';
+      ciDetail = 'Checking PR pipelines and deployments...';
     } else if (entry.status === 'APPROVED') {
       scanStatus = 'completed';
       matchStatus = 'completed';
       matchDetail = 'Rules matched';
       ciStatus = 'completed';
-      ciDetail = 'CI build successful';
+      ciDetail = 'PR pipeline or deployment passed';
       approveStatus = 'completed';
       approveDetail = 'Approved on Bitbucket';
     } else if (entry.status === 'MERGED') {
@@ -72,7 +72,7 @@ function getFlowSteps(entry: WorkerLogEntry): StepState[] {
       matchStatus = 'completed';
       matchDetail = 'Rules matched';
       ciStatus = 'completed';
-      ciDetail = 'CI build successful';
+      ciDetail = 'PR pipeline or deployment passed';
       approveStatus = 'completed';
       approveDetail = 'Approved';
       mergeStatus = 'completed';
@@ -82,15 +82,15 @@ function getFlowSteps(entry: WorkerLogEntry): StepState[] {
       matchStatus = 'completed';
       matchDetail = 'Rules matched';
       ciStatus = 'completed';
-      ciDetail = 'CI build successful';
+      ciDetail = 'PR pipeline or deployment passed';
       approveStatus = 'completed';
       approveDetail = 'Already approved by bot';
     } else if (entry.status === 'DRY_RUN') {
       scanStatus = 'completed';
       matchStatus = 'completed';
       matchDetail = 'Rules matched';
-      ciStatus = 'skipped';
-      ciDetail = 'Simulated';
+      ciStatus = 'completed';
+      ciDetail = 'PR pipeline or deployment passed';
       approveStatus = 'completed';
       approveDetail = 'Dry run - would approve';
     } else if (entry.status === 'SKIPPED') {
@@ -99,7 +99,7 @@ function getFlowSteps(entry: WorkerLogEntry): StepState[] {
         matchStatus = 'completed';
         matchDetail = 'Rules matched';
         ciStatus = 'skipped';
-        ciDetail = entry.failureReason || 'CI build pending or failed';
+        ciDetail = entry.failureReason || 'No successful PR pipeline or deployment found';
       } else {
         scanStatus = 'completed';
         matchStatus = 'skipped';
@@ -130,7 +130,7 @@ function getFlowSteps(entry: WorkerLogEntry): StepState[] {
   return [
     { key: 'SCAN_REPO', label: '1. Get PRs', status: scanStatus, detail: scanDetail },
     { key: 'MATCH_PR', label: '2. Match Rules', status: matchStatus, detail: matchDetail },
-    { key: 'CHECK_CI', label: '3. Check CI', status: ciStatus, detail: ciDetail },
+    { key: 'CHECK_CI', label: '3. Approval checks', status: ciStatus, detail: ciDetail },
     { key: 'APPROVE', label: '4. Approve', status: approveStatus, detail: approveDetail },
     { key: 'MERGE', label: '5. Merge', status: mergeStatus, detail: mergeDetail },
   ];
@@ -150,7 +150,7 @@ const STATUS_BADGES: Record<
   RESUMED: { label: 'RESUMED', bg: 'bg-teal-500/10', text: 'text-teal-700', border: 'border-teal-500/20', icon: CheckCircle2 },
   SCANNING_REPO: { label: 'LOADING PRS', bg: 'bg-cyan-500/10', text: 'text-cyan-700', border: 'border-cyan-500/20', icon: Loader2 },
   MATCHING_PR: { label: 'MATCHING', bg: 'bg-indigo-500/10', text: 'text-indigo-700', border: 'border-indigo-500/20', icon: Activity },
-  CHECKING_CI: { label: 'CHECKING CI', bg: 'bg-sky-500/10', text: 'text-sky-700', border: 'border-sky-500/20', icon: ShieldCheck },
+  CHECKING_CI: { label: 'CHECKING BUILD', bg: 'bg-sky-500/10', text: 'text-sky-700', border: 'border-sky-500/20', icon: ShieldCheck },
 };
 
 export const WorkerExecutionLog: React.FC<{
@@ -180,7 +180,7 @@ export const WorkerExecutionLog: React.FC<{
             <Laptop className="h-4 w-4 text-brand-700" /> Realtime Worker Flow Log
           </h2>
           <p className="mt-1 text-xs text-app-muted">
-            Theo dõi tiến trình trực quan theo từng bước (Scan → Match → CI → Approve → Merge) qua SSE realtime.
+            Theo dõi tiến trình trực quan theo từng bước (Scan → Match → Build → Approve → Merge) qua SSE realtime.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

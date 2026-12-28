@@ -5356,7 +5356,7 @@ private struct PipelineConfig: Codable, Equatable {
     var username: String = ""
     var token: String = ""
     var cookie: String = ""
-    var csrfToken: String = "1rfIZh8UmWS7a162UeggG2niaPCrYM7z"
+    var csrfToken: String = ""
 }
 
 private struct PipelineTriggerLog: Identifiable, Codable {
@@ -5421,7 +5421,7 @@ private struct PRBuildStatusItem: Identifiable, Codable {
     var type: String?
 
     var kind: PRBuildKind { PRBuildKind.summarize([state]) }
-    var isFailed: Bool { kind == .failed || kind == .stopped }
+    var isFailed: Bool { kind == .failed }
     var isPaused: Bool { kind == .paused }
     var isInProgress: Bool { kind == .running }
     var isSuccess: Bool { kind == .success }
@@ -5453,7 +5453,7 @@ private struct UnsuccessfulPullRequest: Identifiable, Codable {
     var key: PRKey { PRKey(repository: repository, number: id) }
 
     var isFailed: Bool {
-        builds.contains { $0.isFailed } || ["FAILED", "STOPPED"].contains(summaryState)
+        builds.contains { $0.isFailed } || summaryState == "FAILED"
     }
 
     var isPaused: Bool {
@@ -5500,6 +5500,23 @@ enum VpnConnectionStatus: String {
     @Published var updateBusy = false
     @Published var updateMessage = ""
     @Published var pipelineConfig = PipelineConfig()
+    @Published var teamsConfig = TeamsNotificationConfig()
+    @Published var teamsStatus = "Chưa bật thông báo Teams"
+    @Published var teamsNotices: [TeamsPRNotice] = []
+    @Published var teamsBusy = false
+    @Published var jiraTestMessage = ""
+    @Published var jiraTesting = false
+    @Published var jiraSyncRecords: [JiraPRSyncRecord] = []
+    @Published var jiraSyncStatus = "Đồng bộ link PR và Fix Version vào Jira"
+    private var jiraCommentsNextAt: [String:Date] = [:]
+    private var jiraSyncNextAt = Date.distantPast
+    private let jiraSyncLedger = JiraPRSyncLedger(url: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("GitPulse/jira-pr-sync.json"))
+    private var teamsNextPollAt = Date.distantPast
+    private let teamsClient = TeamsMessageClient()
+    private let jiraIssueClient = JiraIssueClient()
+    private let teamsLedger = TeamsNoticeLedger(url: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("GitPulse/teams-merge-notifications.json"))
     @Published var pipelineLogs: [PipelineTriggerLog] = []
     @Published var pipelineBusy = false
     @Published var pipelineStatusMessage = ""
@@ -5582,6 +5599,7 @@ enum VpnConnectionStatus: String {
 
     init() {
         loadPipelineConfig()
+        loadTeamsConfig()
         pathMonitor.pathUpdateHandler = { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.checkVpnHealth()
@@ -6248,7 +6266,7 @@ enum VpnConnectionStatus: String {
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
             cfg.token = dict["token"] ?? ""
             cfg.cookie = dict["cookie"] ?? ""
-            cfg.csrfToken = dict["csrfToken"] ?? "1rfIZh8UmWS7a162UeggG2niaPCrYM7z"
+            cfg.csrfToken = dict["csrfToken"] ?? ""
             loadedFromVault = true
         }
 
@@ -6262,16 +6280,13 @@ enum VpnConnectionStatus: String {
                let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
                 cfg.token = dict["token"] ?? ""
                 cfg.cookie = dict["cookie"] ?? ""
-                cfg.csrfToken = dict["csrfToken"] ?? "1rfIZh8UmWS7a162UeggG2niaPCrYM7z"
+                cfg.csrfToken = dict["csrfToken"] ?? ""
                 if let jsonStr = String(data: data, encoding: .utf8) {
                     AppSecureVault.set("pipeline_secrets", value: jsonStr)
                 }
             } else {
-                cfg.csrfToken = "1rfIZh8UmWS7a162UeggG2niaPCrYM7z"
+                cfg.csrfToken = ""
             }
-        }
-        if cfg.cookie.isEmpty {
-            cfg.cookie = "_otPreferencesSynced=; OptanonConsent=isGpcEnabled=0&datestamp=Thu+Feb+05+2026+14%3A14%3A01+GMT%2B0700+(Indochina+Time)&version=202503.2.0&browserGpcFlag=0&isIABGlobal=false&identifierType=null&hosts=&landingPath=https%3A%2F%2Fbitbucket.org%2Fproduct%2Fcomparison%2Fbitbucket-vs-github&groups=1%3A1%2C2%3A1%2C3%3A1%2C4%3A1; atlCohort={\"bucketAll\":{\"bucketedAtUTC\":\"2026-02-05T07:14:01.992Z\",\"version\":\"2\",\"index\":85,\"bucketId\":0}}; atl_xid.ts=1770275642119; atl_xid.current=%5B%7B%22type%22%3A%22xc%22%2C%22value%22%3A%222c9621ad-ec9e-470e-941e-df8693af72cd%22%2C%22createdAt%22%3A%222025-12-28T05%3A26%3A22.524Z%22%7D%5D; atlUserHash=1393648612; csrftoken=1rfIZh8UmWS7a162UeggG2niaPCrYM7z; default_workspace=508ddaa4-7e55-415d-bde0-f7221eaa4d9d; ajs_anonymous_id=%2204cb9c92-4555-48eb-b58e-507c0b408b2a%22; bb_session=zzd3xvapx13reys44omcc5hvl8mxa2v7; atl-bsc-consent-token-fallback=0031111010; atl-bsc-consent-token=0030000010; atl-bsc-show-banner=0; cloud.session.token=eyJraWQiOiJnZW5lcmljLWtleXBhaXIvc2Vzc2lvbi1zZXJ2aWNlL3NpZ25pbmcta2V5LS05NmxpaGI1aG9vNWdrMG9iIiwiYWxnIjoiUlMyNTYifQ.eyJhc3NvY2lhdGlvbnMiOltdLCJzdWIiOiI2M2IzZjJhZmYzZTcwMDRmNzdmZTExM2EiLCJlbWFpbERvbWFpbiI6Im1zbS5jb20udm4iLCJpbXBlcnNvbmF0aW9uIjpbXSwiY3JlYXRlZCI6MTc4MzM5MzcyNCwicmVmcmVzaFRpbWVvdXQiOjE3OTE5NDk0OTAsInZlcmlmaWVkIjp0cnVlLCJpc3MiOiJnZW5lcmljLWtleXBhaXIvc2Vzc2lvbi1zZXJ2aWNlIiwiZG9tYWlucyI6WyJiaXRidWNrZXQub3JnIl0sInNlc3Npb25JZCI6ImE5YTA0ZTIzLWQ3ZjItNDAzOC05ZGRmLThjNzMwOWNmOTFmZSIsInN0ZXBVcHMiOltdLCJvcmdJZCI6ImIxa2QxNDI4LWE3OGQtMTI5OS1qMDAzLWMzN2JqODNqampiNSIsImF1ZCI6ImlkZW50aXR5IiwibmJmIjoxNzkxOTQ4ODkwLCJleHAiOjE3OTQ1NDA4OTAsImlhdCI6MTc5MTk0ODg5MCwiZW1haWwiOiJodW5nbnZAbXNtLmNvbS52biIsImp0aSI6ImE5YTA0ZTIzLWQ3ZjItNDAzOC05ZGRmLThjNzMwOWNmOTFmZSJ9.fjwhwDLATsF1BQGRU5_7II5z09WeHLW4JetRsNruIkQ_mrDozLZM9laah1mXA-uaya4RoRt4UVLvGcI7JjpRJ4lU4gbrXu8hDU1j3PmaVVSmZkQ6IWOIMIkl1o2u2EsZ5mMOyrMuZGvSw7HgIMdrsThcQlTd-KRVkLsteQ9_8LikDrtA1Mhcgb8jKZ_TMMHwvrUKknYnIU4qzxoaCeOxwHDZfZoApOw2_Siiv7qciM7VvDQvuMx45WwZ5IcGz8lrbdUBfiTagbBkYiaDYIol3-PcSM1bhk_trF5MUAQSLd_UapoiFYlH7-7RNE3R3NKg-LR5KsOWMHyGvbwa2xVDA"
         }
         pipelineConfig = cfg
         loadPipelineLogs()
@@ -6422,7 +6437,7 @@ enum VpnConnectionStatus: String {
         if !extractedCsrf.isEmpty {
             pipelineConfig.csrfToken = extractedCsrf
             updated = true
-            logConsole("✅ Đã nhận CSRF Token: \(extractedCsrf)")
+            logConsole("✅ Đã nhận CSRF Token")
         }
 
         if updated {
@@ -7026,6 +7041,232 @@ enum VpnConnectionStatus: String {
         }
     }
 
+    // MARK: - Teams production PR notifications (local Mac only)
+
+    private func loadTeamsConfig() {
+        if let data = UserDefaults.standard.data(forKey: "teams_merge_config") {
+            do { teamsConfig = try JSONDecoder().decode(TeamsNotificationConfig.self, from: data) }
+            catch { teamsStatus = "Không đọc được cấu hình Teams; hãy lưu lại cấu hình."; return }
+        }
+        if let raw = AppSecureVault.get("teams_merge_secrets"), let data = raw.data(using: .utf8),
+           let secrets = try? JSONDecoder().decode([String:String].self, from: data) {
+            teamsConfig.bearer = secrets["bearer"] ?? ""
+            teamsConfig.cookie = secrets["cookie"] ?? ""
+            teamsConfig.csrf = secrets["csrf"] ?? ""
+            teamsConfig.jiraCredential = secrets["jiraCredential"]
+        }
+        do {
+            teamsNotices = try teamsLedger.all(conversation: teamsConfig.conversation)
+            if teamsConfig.enabled { teamsStatus = "Đang chờ lượt quét PR Open vào prod" }
+        } catch { teamsStatus = "Không đọc được sổ thông báo Teams; dừng để tránh gửi trùng." }
+        do { jiraSyncRecords = try jiraSyncLedger.all() }
+        catch { jiraSyncStatus = "Không đọc được sổ đồng bộ Jira; dừng ghi Jira." }
+    }
+
+    private var teamsScanInterval: TimeInterval {
+        // Reserve headroom in the shared 720 background reads/hour budget.
+        max(60, Double(teamsConfig.repositoryList.count * teamsConfig.branchList.count) * 6)
+    }
+
+    func saveTeamsConfig(_ draft: TeamsNotificationConfig) {
+        guard !teamsBusy else { return }
+        do {
+            var config = draft
+            config.endpoint = config.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            config.sender = config.sender.trimmingCharacters(in: .whitespacesAndNewlines)
+            config.normalizeJiraFields()
+            config.bearer = config.bearer.trimmingCharacters(in: .whitespacesAndNewlines)
+            if config.bearer.lowercased().hasPrefix("authorization:") { config.bearer = String(config.bearer.dropFirst(14)).trimmingCharacters(in: .whitespaces) }
+            if config.bearer.lowercased().hasPrefix("bearer ") { config.bearer = String(config.bearer.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+            config.cookie = sanitizeCookie(config.cookie)
+            config.csrfHeader = config.csrfHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+            config.csrf = sanitizeCsrf(config.csrf)
+            if config.enabled { try config.validate() }
+            let raw = String(data: try JSONEncoder().encode(["bearer": config.bearer, "cookie": config.cookie, "csrf": config.csrf, "jiraCredential": config.jiraCredential ?? ""]), encoding: .utf8)!
+            AppSecureVault.set("teams_merge_secrets", value: raw)
+            guard AppSecureVault.get("teams_merge_secrets") == raw else { throw TeamsNotificationError("Không lưu được credential Teams vào vault.") }
+            var publicConfig = config; publicConfig.bearer = ""; publicConfig.cookie = ""; publicConfig.csrf = ""
+            publicConfig.jiraCredential = nil
+            if config.bearer != teamsConfig.bearer || config.cookie != teamsConfig.cookie || config.csrf != teamsConfig.csrf {
+                try teamsLedger.retryRejected(conversation: config.conversation)
+            }
+            UserDefaults.standard.set(try JSONEncoder().encode(publicConfig), forKey: "teams_merge_config")
+            teamsConfig = config; teamsNextPollAt = .distantPast
+            jiraCommentsNextAt.removeAll(); jiraSyncNextAt = .distantPast
+            try jiraSyncLedger.retryPending()
+            teamsStatus = config.enabled ? "Đã lưu. Theo dõi tất cả PR đang Open vào nhánh đích, kể cả PR có sẵn." : "Đã tắt thông báo Teams"
+            pollTeamsPRs()
+        } catch { teamsStatus = "Không lưu được: " + error.localizedDescription }
+    }
+
+    func testJira(config: TeamsNotificationConfig, issue: String) async {
+        guard !jiraTesting else { return }
+        jiraTesting = true; jiraTestMessage = "Đang kiểm tra đọc ticket Jira; không gửi tin Teams..."
+        defer { jiraTesting = false }
+        jiraTestMessage = await jiraIssueClient.check(issue: issue, config: config)
+    }
+
+    func pollTeamsPRs(force: Bool = false) {
+        guard teamsConfig.enabled, authenticated, !needsReauth, !teamsBusy, force || Date() >= teamsNextPollAt else { return }
+        teamsBusy = true; teamsNextPollAt = Date().addingTimeInterval(teamsScanInterval)
+        Task {
+            defer { teamsBusy = false }
+            let config = teamsConfig, bbConfig = pipelineConfig
+            do {
+                try config.validate()
+                guard !sanitizeCookie(bbConfig.cookie).isEmpty || !bbConfig.token.isEmpty else {
+                    throw TeamsNotificationError("Cấu hình Bitbucket tại Bật/Tắt Server → Cấu hình nâng cao để quét PR.")
+                }
+                try teamsLedger.retireLegacyPending(conversation: config.conversation)
+                let canDeliver = try await deliverTeamsNotices(config)
+                var scanErrors: [String] = []
+                var observedPRs = 0
+                for repo in config.repositoryList {
+                    do {
+                        for branch in config.branchList {
+                            var parts = URLComponents(string: bitbucketAPIBase(bbConfig) + "/repositories/\(repo)/pullrequests")!
+                            // Scan existing OPEN PRs as well as newly created ones. Legacy merge
+                            // baselines must not exclude a PR merely because it was created earlier.
+                            parts.queryItems = [URLQueryItem(name: "state", value: "OPEN"), URLQueryItem(name: "pagelen", value: "50"),
+                                URLQueryItem(name: "sort", value: "created_on"),
+                                URLQueryItem(name: "q", value: "destination.branch.name=\"\(branch)\"")]
+                            let prs = try await teamsBitbucketPages(parts.url!, repo: repo, config: bbConfig)
+                            for pr in prs {
+                                guard authenticated, !needsReauth, config == teamsConfig, bbConfig == pipelineConfig else { return }
+                                guard pr["state"] as? String == "OPEN",
+                                      ((pr["destination"] as? [String:Any])?["branch"] as? [String:Any])?["name"] as? String == branch else { continue }
+                                guard let number = pr["id"] as? Int, number > 0 else { throw TeamsNotificationError("Bitbucket thiếu số PR.") }
+                                observedPRs += 1
+                                let id = config.conversation + "|" + repo + "|\(number)"
+                                if config.syncJira, Date() >= jiraSyncNextAt,
+                                   force || Date() >= (jiraCommentsNextAt[id] ?? .distantPast) {
+                                    do {
+                                        try await syncJiraPR(pr:pr,repo:repo,config:config,bbConfig:bbConfig)
+                                        jiraCommentsNextAt[id] = Date().addingTimeInterval(300)
+                                    } catch let read as PRReadError { throw read }
+                                    catch {
+                                        if let http = error as? JiraSyncHTTPError {
+                                            jiraSyncNextAt = Date().addingTimeInterval(http.delay)
+                                            jiraSyncStatus = http.message
+                                        } else if let safe = error as? TeamsNotificationError { jiraSyncStatus = safe.message }
+                                        else { jiraSyncStatus = "Chưa đồng bộ được Jira; sẽ kiểm tra lại." }
+                                    }
+                                }
+                                if try teamsLedger.contains(id) { continue }
+                                try teamsLedger.enqueue(TeamsNoticeContent.make(pr: pr, repo: repo, conversation: config.conversation, jiraBase: config.jiraBaseURL))
+                            }
+                        }
+                    } catch {
+                        if let read = error as? PRReadError, read.retryAfter != nil || [401,429].contains(read.status) { throw read }
+                        scanErrors.append(repo + ": " + error.localizedDescription)
+                    }
+                }
+                if canDeliver { _ = try await deliverTeamsNotices(config) }
+                teamsNextPollAt = max(teamsNextPollAt, Date().addingTimeInterval(max(60, Double(observedPRs * 2 + config.repositoryList.count * config.branchList.count) * 6)))
+                do { jiraSyncRecords = try jiraSyncLedger.all() }
+                catch { jiraSyncStatus = "Không đọc được sổ đồng bộ Jira; dừng ghi Jira." }
+                teamsStatus = "Quét xong lúc \(Date().formatted(date: .omitted, time: .standard)). Đã gửi: \(teamsNotices.filter { $0.state == "sent" }.count) · Chờ gửi: \(teamsNotices.filter { $0.state == "pending" }.count) · Chưa xác định: \(teamsNotices.filter { ["sending", "uncertain"].contains($0.state) }.count)."
+                if !scanErrors.isEmpty { teamsStatus += " Lỗi quét: " + scanErrors.prefix(3).joined(separator: "; ") }
+            } catch {
+                if let e = error as? PRReadError {
+                    teamsNextPollAt = Date().addingTimeInterval(e.retryAfter ?? 60)
+                    teamsStatus = "Quét Bitbucket: " + e.localizedDescription
+                } else { teamsStatus = error.localizedDescription }
+            }
+            // Never emit server response bodies or credentials into status/logs.
+            do { teamsNotices = try teamsLedger.all(conversation: config.conversation) }
+            catch { teamsStatus = "Không đọc được sổ Teams; dừng để tránh gửi trùng." }
+            do { jiraSyncRecords = try jiraSyncLedger.all() }
+            catch { jiraSyncStatus = "Không đọc được sổ đồng bộ Jira; dừng ghi Jira." }
+        }
+    }
+
+    private func teamsBitbucketPages(_ first: URL, repo: String, config: PipelineConfig) async throws -> [[String:Any]] {
+        var next: URL? = first, seen = Set<URL>(), values: [[String:Any]] = []
+        for _ in 0..<20 {
+            guard let url = next, seen.insert(url).inserted, url.scheme == first.scheme, url.host == first.host,
+                  url.port == first.port, url.path == first.path, url.user == nil, url.password == nil, url.fragment == nil else {
+                throw TeamsNotificationError("Phân trang Bitbucket không hợp lệ; chưa tải đủ PR.")
+            }
+            guard authenticated, !needsReauth, config == pipelineConfig else { throw TeamsNotificationError("Phiên Bitbucket đã thay đổi; dừng quét.") }
+            var req = URLRequest(url: url); req.setValue("application/json", forHTTPHeaderField: "Accept")
+            applyAuth(to: &req, config: config, repo: repo)
+            let page = try await prReader.object(req)
+            guard let rows = page["values"] as? [[String:Any]] else { throw TeamsNotificationError("Bitbucket thiếu danh sách PR.") }
+            values.append(contentsOf: rows)
+            guard let raw = page["next"] as? String else { return values }
+            next = URL(string: raw)
+        }
+        throw TeamsNotificationError("Bitbucket vượt 20 trang; chưa tải đủ PR nên sẽ quét lại.")
+    }
+
+    private func syncJiraPR(pr: [String:Any], repo: String, config: TeamsNotificationConfig, bbConfig: PipelineConfig) async throws {
+        guard let number = pr["id"] as? Int, let branch = ((pr["destination"] as? [String:Any])?["branch"] as? [String:Any])?["name"] as? String else { return }
+        let base = bitbucketAPIBase(bbConfig) + "/repositories/\(repo)/pullrequests/\(number)"
+        let commentsURL = URL(string:base + "/comments?pagelen=100")!
+        let comments = try await teamsBitbucketPages(commentsURL,repo:repo,config:bbConfig)
+        guard config == teamsConfig, bbConfig == pipelineConfig, authenticated, !needsReauth else { return }
+        let refs = JiraIssueReference.find(pr:pr,base:config.jiraBaseURL,comments:comments)
+        guard refs.count <= 100 else { throw TeamsNotificationError("PR #\(number) có hơn 100 ticket Jira; dừng để kiểm tra.") }
+        let synchronizer = JiraPRSynchronizer(client:jiraIssueClient,ledger:jiraSyncLedger)
+        for ref in refs {
+            guard config == teamsConfig, bbConfig == pipelineConfig, authenticated, !needsReauth else { return }
+            try await synchronizer.sync(reference:ref,repo:repo,number:number,title:pr["title"] as? String ?? "",config:config) { [self] in
+                guard config == teamsConfig, bbConfig == pipelineConfig, authenticated, !needsReauth else { return false }
+                var read = URLRequest(url:URL(string:base)!); read.setValue("application/json",forHTTPHeaderField:"Accept")
+                applyAuth(to:&read,config:bbConfig,repo:repo)
+                let latestComments = try await teamsBitbucketPages(commentsURL,repo:repo,config:bbConfig)
+                let current = try await prReader.object(read)
+                guard current["id"] as? Int == number, current["state"] as? String == "OPEN",
+                      ((current["destination"] as? [String:Any])?["branch"] as? [String:Any])?["name"] as? String == branch else { return false }
+                return authenticated && !needsReauth && config == teamsConfig && bbConfig == pipelineConfig
+                    && JiraIssueReference.find(pr:current,base:config.jiraBaseURL,comments:latestComments).contains(ref)
+            }
+        }
+        jiraSyncStatus = "Đã kiểm tra link PR và release Unreleased mới nhất. Xem kết quả từng task bên dưới."
+    }
+
+    private func deliverTeamsNotices(_ config: TeamsNotificationConfig) async throws -> Bool {
+        var complete = true
+        let bbConfig = pipelineConfig
+        for notice in try teamsLedger.ready(conversation: config.conversation)
+            where config.repositoryList.contains(notice.repository) && config.branchList.contains(notice.targetBranch) {
+            guard authenticated, !needsReauth, config == teamsConfig, bbConfig == pipelineConfig else { return false }
+            // A queued PR may merge/close/change branches while auth or rate limits block delivery.
+            var read = URLRequest(url: URL(string: bitbucketAPIBase(bbConfig) + "/repositories/\(notice.repository)/pullrequests/\(notice.number)")!)
+            read.setValue("application/json", forHTTPHeaderField: "Accept")
+            applyAuth(to: &read, config: bbConfig, repo: notice.repository)
+            var pr = try await prReader.object(read)
+            guard authenticated, !needsReauth, config == teamsConfig, bbConfig == pipelineConfig else { return false }
+            guard pr["id"] as? Int == notice.number else { throw TeamsNotificationError("Bitbucket trả sai số PR khi kiểm tra trước lúc gửi.") }
+            guard pr["state"] as? String == "OPEN",
+                  ((pr["destination"] as? [String:Any])?["branch"] as? [String:Any])?["name"] as? String == notice.targetBranch else {
+                try teamsLedger.cancel(notice.id); continue
+            }
+            let commentsURL = URL(string: bitbucketAPIBase(bbConfig) + "/repositories/\(notice.repository)/pullrequests/\(notice.number)/comments?pagelen=100")!
+            let comments = try await teamsBitbucketPages(commentsURL, repo:notice.repository, config:bbConfig)
+            // Comments may arrive after a PR was queued. Read them without fetching Jira descriptions.
+            pr = try await prReader.object(read)
+            guard authenticated, !needsReauth, config == teamsConfig, bbConfig == pipelineConfig else { return false }
+            guard pr["id"] as? Int == notice.number else { throw TeamsNotificationError("Bitbucket trả sai số PR sau khi đọc comment.") }
+            guard pr["state"] as? String == "OPEN",
+                  ((pr["destination"] as? [String:Any])?["branch"] as? [String:Any])?["name"] as? String == notice.targetBranch else {
+                try teamsLedger.cancel(notice.id); continue
+            }
+            let fresh = try TeamsNoticeContent.make(pr: pr, repo: notice.repository, conversation: config.conversation,
+                                                    jiraBase: config.jiraBaseURL, clientMessageID: notice.clientMessageID, comments:comments)
+            let request = try TeamsMessageClient.request(config: config, notice: fresh)
+            guard let claimed = try teamsLedger.claim(notice.id, refreshingWith: fresh) else { continue }
+            let result = await teamsClient.send(request)
+            try teamsLedger.finish(claimed.id, result: result)
+            if case .sent = result { continue }
+            if case .rejected(_, let delay) = result { teamsNextPollAt = max(teamsNextPollAt, Date().addingTimeInterval(delay)) }
+            complete = false; break
+        }
+        teamsNotices = try teamsLedger.all(conversation: config.conversation)
+        return complete
+    }
+
     // MARK: - Unsuccessful PRs & Build Details Scanner
 
     func fetchUnsuccessfulPRs() async {
@@ -7121,9 +7362,10 @@ enum VpnConnectionStatus: String {
         let generation = prGeneration
         let config = pipelineConfig
         guard let userID = resolvedPRIdentity?.uuid, resolvedPRIdentity?.config == config else { throw PRReadError() }
-        let creator = userID.uuidString.lowercased()
-        let values = try await monitoringValues(repo: pr.repository, path: "pipelines/?target.commit.hash=\(commit)&creator.uuid=%7B\(creator)%7D&sort=-created_on&pagelen=100", key: pr.key)
+        let values = try await monitoringValues(repo: pr.repository, path: "pipelines/?target.commit.hash=\(commit)&sort=-created_on&pagelen=100", key: pr.key)
         guard generation == prGeneration, identity == monitoringIdentity, config == pipelineConfig else { throw PRReadError() }
+        let shared = ["dev","qc","uat"].contains(pr.targetBranch.lowercased())
+            ? PRMonitoringPolicy.sharedBuild(values, branch: pr.sourceBranch, commit: commit) : nil
         var kinds: [PRBuildKind] = []
         var reasons: [String] = []
         var allowedURLs = Set<String>()
@@ -7156,12 +7398,22 @@ enum VpnConnectionStatus: String {
             let url = "https://bitbucket.org/\(pr.repository)/pipelines/results/\(number.map(String.init) ?? safe)"
             let names = steps.map { "\($0["name"] as? String ?? "Unnamed step"): \(PRPipelineState.kind($0["state"] as? [String:Any] ?? [:]).rawValue)" }.joined(separator: ", ")
             var reason = "\(url) • \(names)" + (kind == .paused ? " • Đang tạm dừng; cần xác minh nguyên nhân trước khi Resume" : "")
+            if overall == .stopped, let shared, target["pullrequest"] != nil {
+                reason += " • Đã dừng, dùng kết quả build #\(shared) cùng nhánh và commit"
+                kinds.append(.success)
+                reasons.append(reason)
+                continue
+            }
             if PRPipelineState.kind(state) == .stopped {
                 reason += " • " + (try await recoverStoppedPipeline(pr: pr, pipeline: pipeline, commit: commit))
             }
             guard generation == prGeneration, identity == monitoringIdentity, config == pipelineConfig else { throw PRReadError() }
             prPipelineCache[cacheKey] = (signature, kind, reason)
             kinds.append(kind); reasons.append(reason)
+        }
+        if kinds.isEmpty, let shared {
+            kinds.append(.success)
+            reasons.append("Build #\(shared) thành công trên cùng nhánh và commit")
         }
         prPipelineURLs[pr.key] = allowedURLs
         return (PRBuildKind.combine(kinds), reasons.isEmpty
@@ -7248,6 +7500,197 @@ enum VpnConnectionStatus: String {
     func isAppCreated(_ pr: UnsuccessfulPullRequest) -> Bool {
         guard let identity = monitoringIdentity else { return false }
         return prRegistry.contains(pr.key, account: identity)
+    }
+
+    @Published var queueWorkspace = UserDefaults.standard.string(forKey: "deploymentQueueWorkspace") ?? ""
+    @Published var queueReviewer = UserDefaults.standard.string(forKey: "deploymentQueueReviewer") ?? ""
+    @Published var queueActive = false
+    @Published var queueLive = false
+    @Published var queueLog: [String] = []
+    @Published var queueItems: [String] = []
+    @Published var queueBusy = false
+    private var queueNext = Date.distantPast
+    private var queueEpoch = 0
+    private var queueConfig: PipelineConfig?
+    private let queueFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("GitPulse/deployment-resume.json")
+
+    private func noteQueue(_ message: String) {
+        let stamp = Date().formatted(date: .numeric, time: .standard)
+        queueLog.insert("\(stamp)  ·  \(message)", at: 0)
+        queueLog = Array(queueLog.prefix(300))
+    }
+
+    func toggleQueue() {
+        queueEpoch += 1
+        queueActive.toggle()
+        queueConfig = queueActive ? pipelineConfig : nil
+        queueItems = []
+        if queueActive {
+            UserDefaults.standard.set(queueWorkspace, forKey: "deploymentQueueWorkspace")
+            UserDefaults.standard.set(queueReviewer, forKey: "deploymentQueueReviewer")
+            queueNext = .distantPast
+            noteQueue("\(queueWorkspace) · " + (queueLive ? "Bật tự chạy tiếp" : "Bắt đầu xem thử"))
+            tickQueue()
+        } else { noteQueue("Đã dừng quét") }
+    }
+
+    func tickQueue() {
+        guard queueActive else { return }
+        guard authenticated, !needsReauth, queueConfig == pipelineConfig else {
+            toggleQueue()
+            queueLive = false
+            noteQueue("Phiên đăng nhập đã đổi. Kiểm tra tài khoản trước khi bật lại.")
+            return
+        }
+        guard !queueBusy, Date() >= queueNext else { return }
+        queueBusy = true
+        queueNext = Date().addingTimeInterval(30)
+        let epoch = queueEpoch
+        Task {
+            defer { queueBusy = false }
+            do { try await scanQueue(epoch: epoch) }
+            catch {
+                if let delay = (error as? PRReadError)?.retryAfter {
+                    queueNext = max(queueNext, Date().addingTimeInterval(delay))
+                }
+                if let failure = error as? PRReadError, [401,403,404].contains(failure.status) {
+                    toggleQueue()
+                    queueLive = false
+                    noteQueue("Kiểm tra phiên Cookie, CSRF và quyền truy cập Bitbucket.")
+                }
+                noteQueue("Lỗi · " + error.localizedDescription)
+            }
+        }
+    }
+
+    private func scanQueue(epoch: Int) async throws {
+        func valid() -> Bool {
+            queueActive && queueEpoch == epoch && authenticated && !needsReauth && queueConfig == pipelineConfig
+        }
+        guard let reviewer = UUID(uuidString: queueReviewer) else { throw PRReadError() }
+        let session = WorkspaceSession(workspace: queueWorkspace, reviewer: reviewer,
+                                       cookie: sanitizeCookie(pipelineConfig.cookie), csrf: sanitizeCsrf(pipelineConfig.csrfToken))
+        func read(_ request: URLRequest, _ context: String) async throws -> [String:Any] {
+            guard valid() else { throw CancellationError() }
+            do { return try await prReader.object(request) }
+            catch var error as PRReadError {
+                error.message = context + " · " + error.localizedDescription
+                throw error
+            }
+        }
+        func repoRequest(_ repo: String, _ path: String) throws -> URLRequest {
+            guard PRIdentity.repository(repo) == repo,
+                  let url = URL(string: "https://bitbucket.org/!api/2.0/repositories/\(repo)/\(path)") else { throw PRReadError() }
+            return try session.request(url)
+        }
+        func fetch(_ repo: String, _ path: String) async throws -> [String:Any] {
+            try await read(repoRequest(repo, path), repo + " · " + path)
+        }
+        var reviews: [PRKey: WorkspaceReview] = [:]
+        var total = 0
+        for page in 1...1000 {
+            let response = try await read(session.reviews(page: page), "Danh sách PR · trang \(page)")
+            guard let rows = response["values"] as? [[String:Any]] else { throw PRReadError() }
+            for row in rows {
+                if let review = WorkspaceReview(row, workspace: session.workspace) { reviews[review.key] = review }
+            }
+            total += rows.count
+            if rows.isEmpty || (response["size"] as? Int).map({ total >= $0 }) ??
+                (response["next"] as? String == nil && rows.count < 20) { break }
+            guard page < 1000 else { throw PRReadError(message: "Chưa quét đủ danh sách PR") }
+        }
+        var finished = Set<DeploymentGroup>()
+        var candidates: [DeploymentCandidate] = []
+        var busy = false
+        var ignored = 0
+        var seen = Set<PRKey>()
+        let groups = Dictionary(grouping: reviews.values) { DeploymentGroup(repo: $0.key.repository, branch: $0.branch, commit: $0.hash) }
+        for entry in groups.keys.sorted(by: { ($0.repo, $0.branch, $0.commit) < ($1.repo, $1.branch, $1.commit) }) {
+            let repo = entry.repo
+            var hash = entry.commit
+            if hash.count < 40 {
+                let commit = try await fetch(repo, "commit/\(hash)")
+                guard let full = commit["hash"] as? String, full.count == 40, full.hasPrefix(hash),
+                      full.allSatisfy({ $0.isHexDigit }) else { throw PRReadError() }
+                hash = full
+            }
+            let group = DeploymentGroup(repo: repo, branch: entry.branch, commit: hash)
+            let page = try await fetch(repo, "pipelines/?target.commit.hash=\(hash)&sort=-created_on&pagelen=100")
+            guard let values = page["values"] as? [[String:Any]] else { throw PRReadError() }
+            if let passed = PRMonitoringPolicy.sharedBuild(values, branch: group.branch, commit: hash) {
+                finished.insert(group)
+                noteQueue("\(repo) · \(group.branch) · Build #\(passed) đạt · bỏ qua các lượt dừng trùng")
+                continue
+            }
+            for pipeline in values {
+                guard let target = pipeline["target"] as? [String:Any],
+                      let id = (target["pullrequest"] as? [String:Any])?["id"] as? Int,
+                      let review = reviews[PRKey(repository: repo, number: id)],
+                      review.branch == group.branch, review.hash == entry.commit,
+                      (target["commit"] as? [String:Any])?["hash"] as? String == hash,
+                      let raw = pipeline["uuid"] as? String,
+                      let uuid = UUID(uuidString: raw.trimmingCharacters(in: CharacterSet(charactersIn: "{}"))),
+                      let number = pipeline["build_number"] as? Int, seen.insert(review.key).inserted else { continue }
+                let dest = review.destination
+                let kind = PRPipelineState.kind(pipeline["state"] as? [String:Any] ?? [:])
+                if kind == .success { finished.insert(group); continue }
+                guard kind == .paused || kind == .running else { continue }
+                let path = "pipelines/%7B\(uuid.uuidString.lowercased())%7D/steps?pagelen=100"
+                let response = try await fetch(repo, path)
+                guard let steps = response["values"] as? [[String:Any]], response["next"] == nil else {
+                    throw PRReadError(message: "Không đọc đủ các bước build #\(number)")
+                }
+                if steps.contains(where: { ($0["state"] as? [String:Any])?["name"] as? String == "IN_PROGRESS" }) {
+                    busy = true
+                }
+                guard let step = steps.compactMap(DeploymentCandidate.eligibleStep).first else {
+                    ignored += 1
+                    continue
+                }
+                candidates.append(DeploymentCandidate(group: group, pr: id, destination: dest, pipeline: uuid, number: number, step: step))
+            }
+        }
+        guard valid() else { return }
+        let history = try DeploymentHistory.read(queueFile)
+        var used = finished.union(history.sent)
+        var pending: [DeploymentCandidate] = []
+        for candidate in candidates.sorted(by: { $0.number < $1.number }) {
+            guard !used.contains(candidate.group) else { continue }
+            used.insert(candidate.group)
+            pending.append(candidate)
+        }
+        guard valid() else { return }
+        queueItems = pending.map(\.label)
+        let summary = "\(total) PR · \(finished.count) nhóm có build đạt · \(reviews.count) đúng phạm vi · \(pending.count) chờ · \(candidates.count - pending.count) trùng, đã xong hoặc PR đã đổi · \(ignored) không đủ điều kiện"
+        guard let job = pending.first else { noteQueue(summary); return }
+        guard !busy, !prRecoveryBusy, Date() >= prRecoveryCooldownUntil, history.available(at: Date()) else {
+            noteQueue("Chờ lượt trước · " + summary); return
+        }
+        guard queueLive else { noteQueue("Xem thử · " + job.label + " · " + summary); return }
+        prRecoveryBusy = true
+        defer { prRecoveryBusy = false }
+        let path = "pipelines/%7B\(job.pipeline.uuidString.lowercased())%7D/steps/%7B\(job.step.uuidString.lowercased())%7D"
+        let repo = job.group.repo
+        let step = try await fetch(repo, path)
+        let detail = try await fetch(repo, "pullrequests/\(job.pr)")
+        guard valid(), job.matches(detail), DeploymentCandidate.eligibleStep(step) == job.step else {
+            noteQueue("Đã đổi trạng thái · " + job.label); return
+        }
+        var request = try repoRequest(repo, path + "/start")
+        request.httpMethod = "POST"
+        guard try DeploymentHistory.claim(job.group, file: queueFile, now: Date()) else {
+            noteQueue("Đã có lượt xử lý · " + job.label); return
+        }
+        prRecoveryCooldownUntil = Date().addingTimeInterval(30)
+        queueNext = prRecoveryCooldownUntil
+        queueItems.removeFirst()
+        do {
+            try await prReader.startDeployment(request)
+            noteQueue("Bitbucket đã nhận · " + job.label)
+        } catch {
+            noteQueue("Chưa xác nhận · \(job.label) · \(error.localizedDescription) · Kiểm tra Bitbucket, không tự gửi lặp")
+        }
     }
 
     func pollPRs() {
@@ -7367,8 +7810,9 @@ enum VpnConnectionStatus: String {
                 let pipelineURL = "https://bitbucket.org/" + parts.prefix(5).joined(separator: "/")
                 return allowedURLs.contains(pipelineURL)
             }
+            let relevant = refreshed.builds.filter { pipelineKind != .success || $0.kind != .stopped }
             refreshed.summaryState = pipelineKind == .empty && refreshed.builds.isEmpty ? "WAITING"
-                : PRBuildKind.combine([PRBuildKind.summarize(refreshed.builds.map(\.state)), pipelineKind]).rawValue.uppercased()
+                : PRBuildKind.combine([PRBuildKind.summarize(relevant.map(\.state)), pipelineKind]).rawValue.uppercased()
             unsuccessfulPRs[i] = refreshed
             prPipelineKinds[key] = pipelineKind
             if pipelineKind == .empty, Date() < (prDiscoveryUntil[key] ?? .distantPast) {
@@ -8056,6 +8500,11 @@ private struct UnsuccessfulPRsView: View {
 
                     Spacer()
 
+                    if pr.summaryState == "SUCCESS" {
+                        Label("Build đạt", systemImage: "checkmark.circle.fill").font(.caption.bold()).foregroundStyle(AppPalette.mint)
+                    } else if pr.summaryState == "STOPPED" {
+                        Label("Đã dừng", systemImage: "stop.circle").font(.caption.bold()).foregroundStyle(.secondary)
+                    }
                     if pr.failedCount > 0 {
                         HStack(spacing: 3) {
                             Circle().fill(.red).frame(width: 6, height: 6)
@@ -8350,9 +8799,57 @@ private struct UnsuccessfulPRsView: View {
                     .background(AppPalette.mint.opacity(0.18), in: Capsule())
                     .foregroundStyle(AppPalette.mint)
             } else {
-                Text("KHÔNG XÁC ĐỊNH").font(.caption2.bold()).foregroundStyle(.secondary)
+                Text(item.kind == .stopped ? "ĐÃ DỪNG" : "KHÔNG XÁC ĐỊNH").font(.caption2.bold()).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private struct DeploymentQueueView: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Hàng đợi deployment").font(.title2.bold())
+                Spacer()
+                if model.queueBusy { ProgressView().controlSize(.small) }
+                Text(model.queueActive ? "Đang quét · 30 giây" : "Đã dừng").foregroundStyle(.secondary)
+            }
+            Text("PR mở được giao cho reviewer bên dưới · Cookie + CSRF. Các PR vào dev, qc, uat cùng nhánh nguồn và commit dùng chung một lượt.")
+                .foregroundStyle(.secondary)
+            HStack {
+                TextField("Workspace", text: $model.queueWorkspace).disabled(model.queueActive || model.queueBusy)
+                Text("Reviewer UUID")
+                TextField("Reviewer UUID", text: $model.queueReviewer).disabled(model.queueActive || model.queueBusy)
+                Toggle("Tự chạy tiếp", isOn: $model.queueLive).toggleStyle(.switch).disabled(model.queueActive || model.queueBusy)
+                Button(model.queueActive ? "Dừng" : (model.queueLive ? "Bật tự động" : "Xem thử")) { model.toggleQueue() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.queueActive && (model.queueBusy || model.queueWorkspace.range(of: #"^[a-zA-Z0-9_-]+$"#, options: .regularExpression) == nil || UUID(uuidString: model.queueReviewer) == nil))
+            }
+            Text(model.queueLive ? "Tối đa một bước mỗi 30 giây. Giữ ứng dụng mở để tiếp tục quét." : "Chế độ xem thử chỉ đọc dữ liệu Bitbucket.")
+                .font(.callout).foregroundStyle(.secondary)
+            GroupBox("Đang chờ (\(model.queueItems.count))") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if model.queueItems.isEmpty { Text("Chưa có nhánh chờ").foregroundStyle(.secondary) }
+                        ForEach(model.queueItems, id: \.self) { item in Text(item) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                }.frame(maxHeight: 135)
+            }
+            HStack {
+                Text("Nhật ký phiên này").font(.headline)
+                Spacer()
+                Button("Xóa log") { model.queueLog = [] }.disabled(model.queueLog.isEmpty)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(model.queueLog.enumerated()), id: \.offset) { row in
+                        Text(row.element).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                        Divider()
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.padding(24)
     }
 }
 
@@ -8377,6 +8874,8 @@ private struct AppView: View {
     @State private var confirmUpdate = false
     @State private var showingPipelineConfig = false
     @State private var draftPipelineConfig = PipelineConfig()
+    @State private var draftTeamsConfig = TeamsNotificationConfig()
+    @State private var jiraTestIssue = ""
     @State private var serverActionToConfirm: ServerActionConfirmation?
     @State private var selectedEnvScopes: [String: String] = ["dev": "All", "qc": "All", "uat": "All", "demo": "All"]
     @State private var selectedEnvRestartService: [String: String] = ["dev": "core-fe", "qc": "core-fe", "uat": "core-fe", "demo": "core-fe"]
@@ -8438,6 +8937,8 @@ private struct AppView: View {
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             model.pollPRs()
+            model.tickQueue()
+            model.pollTeamsPRs()
         }
         .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in
             if model.authenticated && !model.needsReauth && !model.busy { Task { await model.refresh() } }
@@ -8655,6 +9156,8 @@ private struct AppView: View {
                 sidebarButton("Bật/Tắt Server", "server.rack", 6)
                 sidebarButton("Git Manager", "arrow.triangle.branch", 7)
                 sidebarButton("PR chưa xong", "exclamationmark.triangle", 8)
+                sidebarButton("Hàng đợi deployment", "list.bullet.rectangle", 10)
+                sidebarButton("Teams · PR prod", "bubble.left.and.bubble.right", 9)
                 Spacer()
                 if let local = model.workers.first(where: { $0.id == model.localWorkerId }) {
                     Label(local.state == "ONLINE" ? "Worker online" : "Worker: \(local.state)",
@@ -8702,6 +9205,8 @@ private struct AppView: View {
         case 6: serverControl
         case 7: GitManagerView(model: gitModel, appModel: model)
         case 8: UnsuccessfulPRsView(model: model)
+        case 10: DeploymentQueueView(model: model)
+        case 9: teamsNotifications
         default: overview
         }
     }
@@ -9358,7 +9863,7 @@ private struct AppView: View {
             Toggle("Bỏ qua PR của chính account", isOn: $draftJob.excludeSelf)
             Toggle("Bỏ qua Draft", isOn: $draftJob.ignoreDrafts)
             Toggle("Bỏ qua PR conflict", isOn: $draftJob.ignoreConflicts)
-            Text("Chỉ approve khi CI của commit nguồn thành công.")
+            Text("Worker approve khi commit nguồn có ít nhất một pipeline PR hoặc deployment thành công.")
                 .font(.caption).foregroundStyle(.secondary)
             Toggle("Tự merge sau approve và CI thành công", isOn: $draftJob.autoMergeOnSuccessfulBuild)
             if draftJob.autoMergeOnSuccessfulBuild {
@@ -9735,6 +10240,137 @@ private struct AppView: View {
         case "RETRYABLE": return "Chờ kết nối"
         default: return status
         }
+    }
+
+    private var teamsNotifications: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Teams · PR vào prod").font(.title.bold())
+                    Text("Thông báo PR đang Open vào prod, người tạo, link PR và mã Jira. Tự quét khi GitPulse mở và đã đăng nhập.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if model.teamsBusy { ProgressView().controlSize(.small) }
+                Button("Quét ngay") { model.pollTeamsPRs(force: true) }
+                    .disabled(model.teamsBusy || !model.teamsConfig.enabled)
+            }.padding(24)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    GroupBox("Theo dõi") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Toggle("Bật thông báo PR Open vào prod", isOn: $draftTeamsConfig.enabled)
+                            LabeledContent("Repositories") {
+                                TextField("workspace/repo, workspace/other-repo", text: $draftTeamsConfig.repositories)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                            Button("Lấy repository từ Jobs") {
+                                draftTeamsConfig.repositories = Array(Set(model.jobs.flatMap { $0.rules.repositories }.compactMap(PRIdentity.repository))).sorted().joined(separator: ", ")
+                            }
+                            LabeledContent("Nhánh đích") {
+                                TextField("prod (hoặc prod, production)", text: $draftTeamsConfig.branches).textFieldStyle(.roundedBorder)
+                            }
+                            Text("Quét tất cả PR đang Open, kể cả PR tạo trước lúc bật. Mỗi PR chỉ gửi một lần vào chat này; trạng thái chống trùng được giữ khi mở lại app.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text("Dùng tài khoản Bitbucket trong Bật/Tắt Server → Cấu hình nâng cao. Chỉ báo PR còn Open và nhắm đúng nhánh đích. Quét tối thiểu mỗi 60 giây; chu kỳ tăng theo số repository.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }.padding(10)
+                    }
+                    GroupBox("Teams — lấy thông tin từ request POST /messages") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            LabeledContent("Request URL") { TextField("https://teams.cloud.microsoft/api/chatsvc/.../messages", text: $draftTeamsConfig.endpoint).textFieldStyle(.roundedBorder) }
+                            LabeledContent("fromUserId") { TextField("8:orgid:<UUID trong payload>", text: $draftTeamsConfig.sender).textFieldStyle(.roundedBorder) }
+                            LabeledContent("Bearer token") { SecureField("Authorization: Bearer ...", text: $draftTeamsConfig.bearer).textFieldStyle(.roundedBorder) }
+                            LabeledContent("Cookie (tuỳ chọn)") { SecureField("Cookie của Teams", text: $draftTeamsConfig.cookie).textFieldStyle(.roundedBorder) }
+                            LabeledContent("CSRF (tuỳ chọn)") { SecureField("Giá trị CSRF nếu request có", text: $draftTeamsConfig.csrf).textFieldStyle(.roundedBorder) }
+                            LabeledContent("Tên header CSRF") { TextField("x-csrftoken", text: $draftTeamsConfig.csrfHeader).textFieldStyle(.roundedBorder) }
+                            Text("Request mẫu dùng Bearer; Cookie/CSRF không thay thế Bearer. Token hết hạn: cập nhật tại đây rồi lưu. Credential lưu trong vault mã hoá trên Mac, không gửi lên Control Plane.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }.padding(10)
+                    }
+                    GroupBox("Jira") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TextField("Jira URL hoặc link board, ví dụ https://company.atlassian.net", text: $draftTeamsConfig.jiraBaseURL).textFieldStyle(.roundedBorder)
+                            Picker("Xác thực Jira", selection: Binding(get: { draftTeamsConfig.jiraAuthType ?? "none" }, set: { draftTeamsConfig.jiraAuthType = $0 })) {
+                                Text("Không đăng nhập (ticket public)").tag("none")
+                                Text("Email / username + API token Atlassian").tag("basic")
+                                Text("OAuth access token (Bearer)").tag("bearer")
+                                Text("Session Cookie").tag("cookie")
+                            }.pickerStyle(.menu)
+                            if draftTeamsConfig.jiraAuthType == "basic" {
+                                TextField("Email Atlassian / Jira username", text: Binding(get: { draftTeamsConfig.jiraUsername ?? "" }, set: { draftTeamsConfig.jiraUsername = $0 })).textFieldStyle(.roundedBorder)
+                            }
+                            if (draftTeamsConfig.jiraAuthType ?? "none") != "none" {
+                                SecureField("Jira API token / Bearer / Cookie", text: Binding(get: { draftTeamsConfig.jiraCredential ?? "" }, set: { draftTeamsConfig.jiraCredential = $0 })).textFieldStyle(.roundedBorder)
+                            }
+                            if ["basic", "bearer"].contains(draftTeamsConfig.jiraAuthType ?? "none") {
+                                Picker("Kết nối API", selection: Binding(get: { draftTeamsConfig.jiraAPIRoute ?? "auto" }, set: { draftTeamsConfig.jiraAPIRoute = $0 })) {
+                                    Text("Tự động").tag("auto")
+                                    Text("API token thường — Jira site").tag("site")
+                                    Text("API token có scopes — Atlassian API").tag("scoped")
+                                }.pickerStyle(.menu)
+                            }
+                            Toggle("Gắn PR vào task và release Unreleased mới nhất", isOn: Binding(get: { draftTeamsConfig.jiraSyncEnabled != false }, set: { draftTeamsConfig.jiraSyncEnabled = $0 }))
+                            Text("Thêm link PR vào task và thêm Fix Version vào release chưa phát hành, chưa archive mới nhất theo thứ tự Jira. Giữ các version có sẵn; task đã đồng bộ không tự chuyển sang release sau. Comment mới được kiểm tra mỗi 5 phút hoặc Quét ngay.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            HStack {
+                                TextField("Mã/link ticket để kiểm tra, ví dụ DP2-433", text: $jiraTestIssue).textFieldStyle(.roundedBorder)
+                                Button("Kiểm tra Jira") { Task { await model.testJira(config: draftTeamsConfig, issue: jiraTestIssue) } }
+                                    .disabled(model.jiraTesting || jiraTestIssue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                if model.jiraTesting { ProgressView().controlSize(.small) }
+                            }
+                            if !model.jiraTestMessage.isEmpty { Text(model.jiraTestMessage).font(.caption).textSelection(.enabled) }
+                            Text("API token tạo ở Atlassian dùng Email + API token; Bearer dành cho OAuth. Nút kiểm tra chỉ đọc project/Fix Version và release Unreleased, dùng cấu hình đang nhập; không ghi Jira/Teams.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text("Teams chỉ gửi link PR và mã Jira lấy từ tiêu đề, mô tả và các comment chưa xoá. Không lấy mô tả Jira, không đính kèm card. Thêm ticket sau khi đã notify vẫn đồng bộ Jira, không gửi lại Teams.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text("Đồng bộ cần Browse Projects, Link Issues, Edit Issues và token có scope đọc/ghi Jira. Credential vẫn lưu trong vault; lỗi Jira không chặn notify Teams.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }.padding(10)
+                    }
+                    Text(model.teamsStatus).font(.callout).textSelection(.enabled)
+                    GroupBox("Đồng bộ Jira / Release note") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(model.jiraSyncStatus).font(.caption).textSelection(.enabled)
+                            ForEach(Array(model.jiraSyncRecords.filter { $0.site == JiraIssueReference.normalizedBase(model.teamsConfig.jiraBaseURL) }.prefix(100))) { record in
+                                Divider()
+                                Text("\(record.repository) #\(record.number) → \(record.ticket)").font(.callout)
+                                Text(record.detail).font(.caption).foregroundStyle(record.complete ? Color.green : Color.orange).textSelection(.enabled)
+                            }
+                        }.padding(10)
+                    }
+                    if !model.teamsNotices.isEmpty {
+                        GroupBox("Lịch sử thông báo") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Nếu mất mạng/đóng app giữa lúc gửi, trạng thái sẽ là chưa xác định và không tự gửi lại. Kiểm tra chat Teams trước khi xử lý thủ công.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                ForEach(Array(model.teamsNotices.prefix(50))) { notice in
+                                    Divider()
+                                    HStack(alignment: .top) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Link("\(notice.repository) #\(notice.number): \(notice.title)", destination: URL(string: "https://bitbucket.org/\(notice.repository)/pull-requests/\(notice.number)")!)
+                                            Text(notice.observedAt.formatted()).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Text(notice.detail).font(.caption).foregroundStyle(notice.state == "sent" ? Color.green : Color.orange)
+                                            .frame(maxWidth: 320, alignment: .trailing)
+                                    }
+                                }
+                            }.padding(10)
+                        }
+                    }
+                }.padding(24)
+            }
+            Divider()
+            HStack {
+                Text("Lưu để áp dụng cấu hình và bắt đầu quét.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Lưu cấu hình Teams") { model.saveTeamsConfig(draftTeamsConfig) }
+                    .buttonStyle(.borderedProminent).disabled(model.teamsBusy)
+            }.padding(18)
+        }
+        .onAppear { draftTeamsConfig = model.teamsConfig }
     }
 
     // MARK: - Server Control (dev, qc, uat, demo)
@@ -10467,7 +11103,7 @@ private struct AppView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text("CSRF Token (x-csrftoken)").font(.caption).foregroundStyle(.secondary)
-                                    TextField("1rfIZh8UmWS7a162UeggG2niaPCrYM7z", text: $draftPipelineConfig.csrfToken)
+                                    TextField("", text: $draftPipelineConfig.csrfToken)
                                         .textFieldStyle(.roundedBorder)
                                         .font(.system(.body, design: .monospaced))
                                 }

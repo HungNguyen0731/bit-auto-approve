@@ -18,7 +18,7 @@ interface GitStagingPanelProps {
   onStage: (paths?: string[], all?: boolean) => void;
   onUnstage: (paths?: string[], all?: boolean) => void;
   onDiscard: (paths?: string[], all?: boolean) => void;
-  onCommit: (payload: { message: string; amend?: boolean; pushImmediately?: boolean; stagePaths?: string[] }) => void;
+  onCommit: (payload: { message: string; amend?: boolean; pushImmediately?: boolean; stagePaths?: string[]; stash?: boolean }) => void;
   isStaging?: boolean;
   isCommitting?: boolean;
   lastCommitMessage?: string;
@@ -39,6 +39,7 @@ export const GitStagingPanel: React.FC<GitStagingPanelProps> = ({
   const [commitMessage, setCommitMessage] = useState('');
   const [isAmend, setIsAmend] = useState(false);
   const [pushImmediately, setPushImmediately] = useState(true);
+  const [stashOnCommit, setStashOnCommit] = useState(false);
   const [selectedUnstagedPaths, setSelectedUnstagedPaths] = useState<Set<string>>(new Set());
   const [discardConfirmPath, setDiscardConfirmPath] = useState<string | null>(null);
 
@@ -51,7 +52,9 @@ export const GitStagingPanel: React.FC<GitStagingPanelProps> = ({
   const validSelectedUnstaged = unstagedFiles
     .filter((f) => selectedUnstagedPaths.has(f.path))
     .map((f) => f.path);
-  const totalFilesToCommit = stagedFiles.length + validSelectedUnstaged.length;
+  const totalFilesToCommit = stashOnCommit
+    ? stagedFiles.length + unstagedFiles.length
+    : stagedFiles.length + validSelectedUnstaged.length;
   const allUnstagedChecked =
     unstagedFiles.length > 0 &&
     unstagedFiles.every((f) => selectedUnstagedPaths.has(f.path));
@@ -92,7 +95,8 @@ export const GitStagingPanel: React.FC<GitStagingPanelProps> = ({
       message: commitMessage.trim(),
       amend: isAmend,
       pushImmediately,
-      stagePaths: validSelectedUnstaged,
+      stagePaths: stashOnCommit ? undefined : validSelectedUnstaged,
+      stash: stashOnCommit,
     });
     setSelectedUnstagedPaths(new Set());
     setCommitMessage('');
@@ -375,6 +379,16 @@ export const GitStagingPanel: React.FC<GitStagingPanelProps> = ({
               className="rounded border-app-line text-brand-600 focus:ring-brand-500 w-3.5 h-3.5"
             />
             <span>Push changes immediately to branch <strong className="font-mono">{status?.branch || 'current'}</strong></span>
+          </label>
+
+          <label className="flex items-center gap-1.5 text-xs text-amber-700 cursor-pointer select-none font-medium">
+            <input
+              type="checkbox"
+              checked={stashOnCommit}
+              onChange={(e) => setStashOnCommit(e.target.checked)}
+              className="rounded border-app-line text-amber-600 focus:ring-amber-500 w-3.5 h-3.5"
+            />
+            <span>Stash lại theo commit (gồm cả unstage & stage)</span>
           </label>
 
           <div className="flex items-center justify-between">

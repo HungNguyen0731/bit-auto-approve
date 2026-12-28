@@ -15,3 +15,16 @@ worker/native/keychain-helper
 
 # Keep Markdown files local
 *.md
+
+# AI-generated docs and unit tests stay local (workspace rule)
+*.md
+!README.md
+!Readme.md
+/docs/
+/.agents/
+/tests/
+**/*.UnitTests/
+**/*.Tests/
+**/__tests__/
+*.test.*
+*.spec.*

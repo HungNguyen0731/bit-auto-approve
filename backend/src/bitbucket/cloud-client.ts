@@ -436,13 +436,48 @@ export class BitbucketCloudClient implements IBitbucketClient {
     };
   }
 
-  async getCommitBuildStatus(repo: RepositoryRef, commitHash: string): Promise<'SUCCESSFUL' | 'PENDING' | 'FAILED'> {
-    if (!/^[a-f0-9]{7,64}$/i.test(commitHash)) return 'PENDING';
+  // The worker creates one client per execution. Share pages across sibling PRs.
+  private readonly deploymentPages = new Map<string, { next?: string; successes: Set<string>; pages: number }>();
+
+  async hasSuccessfulDeployment(repo: RepositoryRef, commitHash: string): Promise<boolean> {
+    if (!/^[a-f0-9]{12,64}$/i.test(commitHash)) return false;
+    const prefix = `/repositories/${encodeURIComponent(repo.projectOrWorkspace)}/${encodeURIComponent(repo.slug)}`;
+    const scan = this.deploymentPages.get(prefix) ?? {
+      next: `${prefix}/deployments?pagelen=100`, successes: new Set<string>(), pages: 0,
+    };
+    this.deploymentPages.set(prefix, scan);
+    const hash = commitHash.toLowerCase();
+    const found = () => [...scan.successes].some(full => full.startsWith(hash));
+    // Avoid scanning unbounded history when a commit hasn't deployed yet.
+    while (!found() && scan.next && scan.pages < 10) {
+      const page: { next?: string; values: Array<{
+        release?: { commit?: { hash?: string } };
+        state?: { name?: string; status?: { name?: string } };
+      }> } = await this.request(scan.next);
+      for (const item of page.values) {
+        const deployed = item.release?.commit?.hash;
+        if (item.state?.name === 'COMPLETED' && item.state.status?.name === 'SUCCESSFUL'
+            && deployed && /^[a-f0-9]{12,64}$/i.test(deployed)) {
+          scan.successes.add(deployed.toLowerCase());
+        }
+      }
+      scan.next = page.next;
+      scan.pages++;
+    }
+    return found();
+  }
+
+  // Worker passes a scan-local cache, so sibling PRs use the same commit snapshot.
+  async getCommitChecks(repo: RepositoryRef, commitHash: string, sourceBranch: string): Promise<{
+    ci: 'SUCCESSFUL' | 'PENDING' | 'FAILED' | 'STOPPED';
+    pipeline?: string;
+  }> {
+    if (!/^[a-f0-9]{7,64}$/i.test(commitHash)) return { ci: 'PENDING' };
     const prefix = `/repositories/${encodeURIComponent(repo.projectOrWorkspace)}/${encodeURIComponent(repo.slug)}`;
     const statuses = await this.paginatedValues<any>(
       `${prefix}/commit/${encodeURIComponent(commitHash)}/statuses?pagelen=100`, 1000
     );
-    if (statuses.length === 0) return 'PENDING';
+    if (statuses.length === 0) return { ci: 'PENDING' };
     const latestByKey = new Map<string, any>();
     for (const status of statuses) {
       const key = String(status.key || status.uuid || status.name || 'default');
@@ -450,9 +485,30 @@ export class BitbucketCloudClient implements IBitbucketClient {
       if (!previous || Date.parse(status.updated_on || status.created_on || '') >
           Date.parse(previous.updated_on || previous.created_on || '')) latestByKey.set(key, status);
     }
-    const states = [...latestByKey.values()].map((status) => String(status.state || '').toUpperCase());
-    if (states.some((state) => ['FAILED', 'STOPPED'].includes(state))) return 'FAILED';
-    return states.every((state) => state === 'SUCCESSFUL') ? 'SUCCESSFUL' : 'PENDING';
+    // A green SonarCloud status alone is not evidence that a PR pipeline ran.
+    const pipeline = [...latestByKey.values()].find(status => {
+      if (String(status.state).toUpperCase() !== 'SUCCESSFUL' ||
+          !/^pipeline\s*-\s*pull[ -]?requests?\s*:/i.test(String(status.name || ''))) return false;
+      if (status.refname && sourceBranch && status.refname !== sourceBranch) return false;
+      if (status.url) {
+        try {
+          const url = new URL(status.url);
+          const path = `/${repo.projectOrWorkspace}/${repo.slug}/pipelines/results/`;
+          if (url.origin !== 'https://bitbucket.org' || !url.pathname.startsWith(path)) return false;
+        } catch { return false; }
+      }
+      return true;
+    })?.name as string | undefined;
+    const states = [...latestByKey.values()].map(status => String(status.state || '').toUpperCase());
+    if (states.some(state => ['FAILED', 'ERROR'].includes(state))) return { ci: 'FAILED', pipeline };
+    if (states.some(state => !['SUCCESSFUL', 'STOPPED', 'CANCELLED', 'CANCELED'].includes(state))) {
+      return { ci: 'PENDING', pipeline };
+    }
+    return { ci: states.every(state => state === 'SUCCESSFUL') ? 'SUCCESSFUL' : 'STOPPED', pipeline };
+  }
+
+  async getCommitBuildStatus(repo: RepositoryRef, commitHash: string) {
+    return (await this.getCommitChecks(repo, commitHash, '')).ci;
   }
 
   async mergePullRequest(repo: RepositoryRef, prId: number): Promise<void> {
