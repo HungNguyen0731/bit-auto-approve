@@ -4,9 +4,9 @@ import { ControlPlaneClient } from './control-plane-client.js';
 import { DEFAULT_CONFIG_DIRECTORY, loadConfig, saveConfig } from './config.js';
 import { KeychainStore } from './keychain.js';
 import { WorkerIdentityStore } from './identity.js';
-import { WorkerOutbox } from './outbox.js';
+import { OUTBOX_BACKPRESSURE, WorkerOutbox, createOutboxFlusher } from './outbox.js';
 import { ConnectivityStateMachine } from './vpn-state.js';
-import { WorkerExecutor } from './executor.js';
+import { RUN_BUDGET_MS, WorkerExecutor } from './executor.js';
 import type { ExecutionLease, WorkerLogEntry } from '@bitbucket-pr-approver/shared';
 import crypto from 'node:crypto';
 import { WorkerUpdater } from './updater.js';
@@ -116,19 +116,7 @@ async function run(): Promise<void> {
     return transition;
   };
 
-  const flushOutbox = async () => {
-    while (outbox.size() > 0) {
-      // The control plane acknowledges one sequence per request. Sending several
-      // entries with the last entry's sequence creates a permanent SEQUENCE_GAP
-      // when a previous flush left multiple entries in the durable outbox.
-      const item = outbox.peek(1)[0];
-      const accepted = await client.sendLogs(item.executionId, {
-        sequence: item.sequence,
-        items: [item],
-      });
-      outbox.acknowledge(item.executionId, accepted.acceptedThrough);
-    }
-  };
+  const flushOutbox = createOutboxFlusher(outbox, client);
 
   const heartbeat = async () => {
     try {
@@ -210,6 +198,7 @@ async function run(): Promise<void> {
         await flushOutbox();
         const claim = await client.claim(!bitbucketToken);
         if (claim.lease) {
+          const deadline = Date.now() + RUN_BUDGET_MS;
           lastLease = claim.lease;
           activeExecutionId = claim.lease.executionId;
           await client.renew(claim.lease.executionId);
@@ -221,9 +210,13 @@ async function run(): Promise<void> {
             if (!executionToken) throw Object.assign(new Error('Missing token'), { code: 'AUTH_INVALID_TOKEN' });
             const onProgress = async (log: WorkerLogEntry) => {
               outbox.append([log]);
-              await flushOutbox();
+              const flushed = flushOutbox();
+              // Do not hold up approvals for a log round trip. Failed sends stay in
+              // the durable outbox and are retried by the flush before complete().
+              if (outbox.size() < OUTBOX_BACKPRESSURE) flushed.catch(() => {});
+              else await flushed;
             };
-            const result = await executor.execute(claim.lease, executionToken, onProgress);
+            const result = await executor.execute(claim.lease, executionToken, onProgress, deadline);
             await flushOutbox();
             await client.complete(claim.lease.executionId, result.summary);
             lastLease = null;

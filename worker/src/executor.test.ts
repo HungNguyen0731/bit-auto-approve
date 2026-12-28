@@ -108,7 +108,7 @@ describe('WorkerExecutor Session Auth and CI Optimization Tests', () => {
     assert.equal(config.csrfToken, 'saved-csrf');
   });
 
-  for (const scenario of ['merge', 'siblings', 'failed deployment', 'dry run', 'pending CI', 'stopped siblings', 'pipeline only']) {
+  for (const scenario of ['merge', 'siblings', 'failed deployment', 'dry run', 'pending CI', 'stopped siblings', 'pipeline only', 'already approved', 'already approved merge']) {
     it(`checks PR pipeline or deployment before approving: ${scenario}`, async () => {
       const executor = new WorkerExecutor();
       const pool = mockAgent.get('https://bitbucket.org');
@@ -143,7 +143,8 @@ describe('WorkerExecutor Session Auth and CI Optimization Tests', () => {
             branch: { name: 'feature/pacing' },
             commit: { hash: id === 103 ? '111111111111' : 'abcdef123456' },
           },
-          participants: [],
+          participants: scenario.startsWith('already approved')
+            ? [{ user: { account_id: 'acc-123', nickname: 'approver-bot' }, approved: true }] : [],
         })),
       }, { headers: { 'content-type': 'application/json' } });
 
@@ -248,7 +249,7 @@ describe('WorkerExecutor Session Auth and CI Optimization Tests', () => {
           },
           intervalSeconds: 60,
           dryRun: scenario === 'dry run',
-          autoMergeOnSuccessfulBuild: scenario !== 'siblings',
+          autoMergeOnSuccessfulBuild: !['siblings', 'already approved'].includes(scenario),
         },
         bitbucketConfig: {
           serverType: 'cloud',
@@ -272,14 +273,16 @@ describe('WorkerExecutor Session Auth and CI Optimization Tests', () => {
       );
 
       assert.equal(result.summary.status, 'COMPLETED');
-      const expected = ['failed deployment', 'dry run'].includes(scenario) ? 0 : scenario === 'siblings' ? 2 : 1;
+      const expected = ['failed deployment', 'dry run', 'already approved', 'already approved merge'].includes(scenario) ? 0 : scenario === 'siblings' ? 2 : 1;
       assert.equal(result.summary.approved, expected);
       assert.equal(result.summary.skipped, ['siblings', 'failed deployment'].includes(scenario) ? 1 : 0);
       assert.equal(result.summary.wouldApprove, scenario === 'dry run' ? 1 : 0);
       assert.equal(approveCalled, expected > 0);
-      assert.equal(mergeCalled, scenario === 'merge');
-      assert.equal(result.summary.merged, scenario === 'merge' ? 1 : 0);
-      assert.equal(commitStatusCallCount, 1);
+      const merges = ['merge', 'already approved merge'].includes(scenario);
+      assert.equal(mergeCalled, merges);
+      assert.equal(result.summary.merged, merges ? 1 : 0);
+      assert.equal(result.summary.alreadyApproved, scenario.startsWith('already approved') ? 1 : 0);
+      assert.equal(commitStatusCallCount, scenario === 'already approved' ? 0 : 1);
       if (scenario === 'pipeline only') {
         assert.ok(result.logs.some(log => log.failureReason?.includes('deployment has not succeeded')));
       }
