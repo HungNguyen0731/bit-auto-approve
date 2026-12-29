@@ -12,6 +12,7 @@ sources=("$script_dir"/*.swift "$script_dir"/DesignSystem/**/*.swift)
   -module-cache-path /tmp/swift-modules -target arm64-apple-macos15.0 $sources)
 /usr/bin/swiftc -target arm64-apple-macos15.0 -framework SwiftUI -framework AppKit -framework WebKit -framework IOKit \
   "$objects"/*.o -o "$objects/BitbucketPRApprover"
+/usr/bin/swiftc -target arm64-apple-macos15.0 "$script_dir/../worker/native/keychain-helper.swift" -o "$objects/worker-keychain-helper"
 
 /bin/mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 /bin/zsh "$script_dir/build-icon.sh"
@@ -24,6 +25,7 @@ sources=("$script_dir"/*.swift "$script_dir"/DesignSystem/**/*.swift)
 /usr/bin/rsync -a --delete "$script_dir/Assets/generative_agents/" "$app/Contents/Resources/generative_agents/"
 /bin/mv -f "$objects/BitbucketPRApprover" "$app/Contents/MacOS/BitbucketPRApprover"
 /bin/cp "$script_dir/../worker/install/macos/portable-setup.sh" "$app/Contents/Resources/portable-setup.sh"
+/bin/mv -f "$objects/worker-keychain-helper" "$app/Contents/Resources/worker-keychain-helper"
 /bin/cp "$script_dir/update-app.sh" "$app/Contents/Resources/update-app.sh"
 /bin/chmod 755 "$app/Contents/MacOS/BitbucketPRApprover" "$app/Contents/Resources/portable-setup.sh" "$app/Contents/Resources/update-app.sh"
 /usr/bin/xattr -cr "$app"

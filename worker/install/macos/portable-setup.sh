@@ -12,6 +12,8 @@ fi
 
 control_plane="${1:-}"
 expected_bundle_sha="${2:-}"
+# GitPulse passes its own compiled Keychain helper, used when this Mac cannot compile one.
+built_helper="${3:-}"
 if [[ "$control_plane" != https://* || "$control_plane" == https://*/* || "$control_plane" == *'@'* || "$control_plane" == *'?'* || "$control_plane" == *'#'* ]]; then
   echo "Pass the exact HTTPS Control Plane origin, for example https://approver.example.com" >&2
   exit 1
@@ -20,7 +22,10 @@ if [[ -n "$expected_bundle_sha" && ! "$expected_bundle_sha" =~ '^[[:xdigit:]]{64
   echo "Expected Worker bundle SHA-256 is invalid." >&2
   exit 1
 fi
-if ! command -v swiftc >/dev/null 2>&1; then
+# /usr/bin/swiftc exists even without the tools, so ask for the compiler itself.
+can_compile=0
+if /usr/bin/xcode-select -p >/dev/null 2>&1 && /usr/bin/xcrun --find swiftc >/dev/null 2>&1; then can_compile=1; fi
+if (( ! can_compile )) && [[ ! -x "$built_helper" ]]; then
   echo "Apple Command Line Tools are required to build the Keychain helper. Install them with xcode-select --install, then retry." >&2
   exit 1
 fi
@@ -72,7 +77,10 @@ resources="$app/Contents/Resources"
 /bin/cp "$stage/node-v${node_version}-darwin-${node_arch}/bin/node" "$resources/node"
 /usr/bin/printf '%s' "$control_plane" > "$resources/control-plane-origin"
 /usr/bin/printf '%s' '4' > "$resources/control-plane-protocol"
-/usr/bin/swiftc "$stage/keychain-helper.swift" -o "$resources/keychain-helper"
+if (( ! can_compile )) || ! /usr/bin/swiftc "$stage/keychain-helper.swift" -o "$resources/keychain-helper"; then
+  [[ -x "$built_helper" ]] || exit 1
+  /bin/cp "$built_helper" "$resources/keychain-helper"
+fi
 /bin/chmod 755 "$app/Contents/MacOS/WorkerLauncher" "$resources/Run Worker.command" "$resources/node" "$resources/keychain-helper"
 /usr/bin/codesign --force --deep --sign - "$app"
 backup=""
@@ -84,6 +92,6 @@ if ! /bin/mv "$app" "$installed_app"; then
   if [[ -n "$backup" ]]; then /bin/mv "$backup" "$installed_app"; fi
   exit 1
 fi
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$installed_app"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$installed_app" || true
 echo "Mac launcher ready. Return to Local Workers on $control_plane and click Run in Terminal."
 if [[ -n "$backup" ]]; then echo "Previous launcher saved at: $backup"; fi

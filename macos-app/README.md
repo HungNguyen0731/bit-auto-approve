@@ -61,7 +61,7 @@ The Worker is the background program that approves pull requests.
 2. Choose **Ghép và chạy nền** (Pair and run in background).
 3. Wait until its status is **Đang chạy** (Running).
 
-If a tool is missing, run `xcode-select --install` in Terminal and try again. Never run the Worker setup with `sudo`.
+If setup fails, GitPulse shows which step failed and why. On version 0.3.43 or earlier, a "mã 1" (code 1) error usually means Apple Command Line Tools are missing: update GitPulse, or run `xcode-select --install` in Terminal and try again. Never run the Worker setup with `sudo`.
 
 The Worker keeps running when you close GitPulse and starts again when you log in to your Mac. It cannot work while the Mac is asleep, shut down or off the VPN.
 

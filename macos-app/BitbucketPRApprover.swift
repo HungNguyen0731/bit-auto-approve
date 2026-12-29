@@ -5696,16 +5696,26 @@ enum VpnConnectionStatus: String {
         } catch { report(error) }
     }
 
-    private func runProcess(_ executable: URL, _ arguments: [String], environment: [String: String]? = nil) async throws {
+    private func runProcess(_ step: WorkerSetupError.Step, _ executable: URL, _ arguments: [String],
+                            environment: [String: String]? = nil) async throws {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
         if let environment { process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new } }
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        let errors = Pipe()
+        process.standardError = errors
         try process.run()
-        let status = await Task.detached { process.waitUntilExit(); return process.terminationStatus }.value
-        if status != 0 { throw NSError(domain: "Worker", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Thiết lập Worker thất bại (mã \(status)). Kiểm tra VPN, HTTPS và Apple Command Line Tools."]) }
+        // Read to the end before waiting, or a chatty command fills the pipe and never exits.
+        let (status, output) = await Task.detached {
+            let data = errors.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        }.value
+        if status != 0 {
+            throw NSError(domain: "Worker", code: Int(status), userInfo: [
+                NSLocalizedDescriptionKey: WorkerSetupError.message(step: step, status: status, output: output)])
+        }
     }
 
     func connectWorker() async {
@@ -5753,7 +5763,9 @@ enum VpnConnectionStatus: String {
                     throw NSError(domain: "Worker", code: 9, userInfo: [NSLocalizedDescriptionKey: "Worker đang xử lý job. Đợi lượt hiện tại kết thúc trước khi cập nhật bundle."])
                 }
                 guard let setup = Bundle.main.resourceURL?.appendingPathComponent("portable-setup.sh") else { throw NSError(domain: "Worker", code: 4) }
-                try await runProcess(URL(fileURLWithPath: "/bin/zsh"), [setup.path, origin.originString, manifest.sha256.lowercased()])
+                let builtHelper = setup.deletingLastPathComponent().appendingPathComponent("worker-keychain-helper")
+                try await runProcess(.install, URL(fileURLWithPath: "/bin/zsh"),
+                                     [setup.path, origin.originString, manifest.sha256.lowercased(), builtHelper.path])
                 guard installedBundleMatches() else {
                     throw NSError(domain: "Worker", code: 10, userInfo: [NSLocalizedDescriptionKey: "Bundle Worker sau khi cài không khớp bản server. Thử lại khi Coolify ổn định."])
                 }
@@ -5774,7 +5786,7 @@ enum VpnConnectionStatus: String {
                 }
             } else {
                 let pairing: PairingData = try await call("POST", "/api/workers/pairing-sessions", ["controlPlaneUrl": origin.originString])
-                try await runProcess(node, [bundle.path, "--pair-url", pairing.pairUrl], environment: env)
+                try await runProcess(.pair, node, [bundle.path, "--pair-url", pairing.pairUrl], environment: env)
             }
             if !setupNeeded, let localId = localWorkerId,
                workers.contains(where: { $0.id == localId && $0.state == "ONLINE" && $0.supportsAutoMerge == true }) {
@@ -5796,8 +5808,8 @@ enum VpnConnectionStatus: String {
             let bytes = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             try bytes.write(to: plistURL, options: .atomic)
             let domain = "gui/\(getuid())"
-            try? await runProcess(URL(fileURLWithPath: "/bin/launchctl"), ["bootout", domain, plistURL.path])
-            try await runProcess(URL(fileURLWithPath: "/bin/launchctl"), ["bootstrap", domain, plistURL.path])
+            try? await runProcess(.launch, URL(fileURLWithPath: "/bin/launchctl"), ["bootout", domain, plistURL.path])
+            try await runProcess(.launch, URL(fileURLWithPath: "/bin/launchctl"), ["bootstrap", domain, plistURL.path])
             let config = try JSONSerialization.jsonObject(with: Data(contentsOf: configURL)) as? [String: Any]
             let pairedWorkerId = config?["workerId"] as? String
             var ready = false
@@ -5824,7 +5836,7 @@ enum VpnConnectionStatus: String {
         }
         busy = true; message = "Đang khởi động lại Worker…"
         do {
-            try await runProcess(URL(fileURLWithPath: "/bin/launchctl"),
+            try await runProcess(.launch, URL(fileURLWithPath: "/bin/launchctl"),
                                  ["kickstart", "-k", "gui/\(getuid())/\(label)"])
             try await Task.sleep(nanoseconds: 2_000_000_000)
             await refresh()

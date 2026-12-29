@@ -8,7 +8,7 @@ function suite() {
   /usr/bin/swiftc -parse-as-library -target arm64-apple-macos15.0 "$dir/../$1.swift" "$dir/$1Tests.swift" -o "$out/$1" && "$out/$1"
 }
 # Independent suites run together; each keeps its own log.
-names=(SystemReport UpdateFlow UpdateDownloader BitbucketSession ControlPlaneSession DeploymentQueuePolicy update-app)
+names=(SystemReport UpdateFlow UpdateDownloader BitbucketSession ControlPlaneSession DeploymentQueuePolicy WorkerSetupError update-app)
 pids=()
 for name in $names; do
   suite "$name" > "$out/$name.log" 2>&1 &
