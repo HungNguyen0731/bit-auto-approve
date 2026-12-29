@@ -5,6 +5,8 @@ struct AppCommand: Identifiable {
     let group: String
     let symbol: String
     var keys = ""
+    /// The command this recent entry stands for.
+    var source: String?
     let run: () -> Void
     var id: String { group + title }
 }
@@ -14,6 +16,8 @@ struct CommandPalette: View {
     let commands: [AppCommand]
     let close: () -> Void
     @State private var query = ""
+    /// Ids of the last commands run, newest first.
+    @AppStorage("recentCommands") private var recent = ""
     @State private var selected = 0
     @State private var shown = false
     @Environment(\.colorScheme) private var scheme
@@ -22,10 +26,24 @@ struct CommandPalette: View {
 
     private var matches: [AppCommand] {
         let words = Self.plain(query).split(separator: " ")
+        if words.isEmpty { return recentCommands + commands }
         return commands.filter { command in
             let title = Self.plain(command.title)
             return words.allSatisfy { title.contains($0) }
         }
+    }
+
+    private var recentCommands: [AppCommand] {
+        recent.split(separator: "\n").compactMap { id in commands.first { $0.id == id } }
+            .map { AppCommand(title: $0.title, group: "Dùng gần đây", symbol: $0.symbol, keys: $0.keys, source: $0.id, run: $0.run) }
+    }
+
+    /// Closing first lets a command open its own sheet or confirmation.
+    private func perform(_ command: AppCommand) {
+        let id = command.source ?? command.id
+        recent = ([id] + recent.split(separator: "\n").map(String.init).filter { $0 != id }).prefix(3).joined(separator: "\n")
+        close()
+        command.run()
     }
 
     /// Typing without Vietnamese marks finds the same commands.
@@ -50,8 +68,12 @@ struct CommandPalette: View {
                 .padding(.leading, 22).padding(.trailing, Space.l).frame(height: 52)
                 Hairline()
                 if matches.isEmpty {
-                    Text("Không có kết quả cho “\(query)”").foregroundStyle(AppPalette.inkMuted)
-                        .frame(maxWidth: .infinity).padding(Space.xxl)
+                    VStack(spacing: Space.m) {
+                        Illustration(art: .noResults, tone: .neutral)
+                        Text("Không có kết quả cho “\(query)”").font(GPType.section).lineLimit(2).multilineTextAlignment(.center)
+                        Text("Thử tên trang, tên account hoặc thao tác. Gõ không dấu cũng được.").foregroundStyle(AppPalette.inkMuted)
+                    }
+                    .frame(maxWidth: .infinity).padding(Space.xl)
                 } else {
                     results(matches)
                 }
@@ -68,11 +90,9 @@ struct CommandPalette: View {
                 .accessibilityHidden(true)
             }
             .frame(width: 580)
-            .background(AppPalette.raised)
-            .clipShape(RoundedRectangle(cornerRadius: Radius.band, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.band, style: .continuous).strokeBorder(AppPalette.controlEdge))
-            .shadow(color: .black.opacity(scheme == .dark ? 0.38 : 0.18), radius: 24, y: 10)
+            .glassPanel(Radius.band)
             .opacity(shown ? 1 : 0)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.98, anchor: .top)
             .offset(y: shown || reduceMotion ? 0 : -6)
             .padding(.top, 72)
             .accessibilityAddTraits(.isModal)
@@ -98,7 +118,7 @@ struct CommandPalette: View {
                                 .padding(.bottom, Space.xxs)
                                 .accessibilityAddTraits(.isHeader)
                         }
-                        Button { close(); command.run() } label: { row(command, active: index == selected) }
+                        Button { perform(command) } label: { row(command, active: index == selected) }
                             .buttonStyle(.plain)
                             .onHover { if $0 { selected = index } }
                             .accessibilityAddTraits(index == selected ? .isSelected : [])
@@ -121,7 +141,7 @@ struct CommandPalette: View {
             Spacer(minLength: 0)
             if !command.keys.isEmpty { KeyHint(keys: command.keys) }
         }
-        .padding(.horizontal, Space.m).frame(height: 32)
+        .padding(.horizontal, Space.m).frame(height: 36)
         .background(active ? AppPalette.selected : .clear, in: RoundedRectangle(cornerRadius: Radius.selection, style: .continuous))
         .overlay(alignment: .leading) {
             Capsule().fill(AppPalette.blue).frame(width: 3, height: 18).padding(.leading, 3).opacity(active ? 1 : 0)
@@ -137,7 +157,6 @@ struct CommandPalette: View {
 
     private func run(_ matches: [AppCommand]) {
         guard matches.indices.contains(selected) else { return }
-        close()
-        matches[selected].run()
+        perform(matches[selected])
     }
 }

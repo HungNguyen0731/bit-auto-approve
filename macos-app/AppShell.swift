@@ -49,10 +49,9 @@ enum AppPage: String, Hashable, CaseIterable {
     }
 
     static let sections: [(title: String, pages: [AppPage])] = [
-        ("", [.overview]),
-        ("Pull request", [.unfinishedPRs, .jobs, .runs]),
+        ("Workspace", [.overview, .unfinishedPRs, .jobs, .runs]),
         ("Triển khai", [.queue, .environments]),
-        ("Công cụ", [.git, .teams])
+        ("Tích hợp và công cụ", [.git, .teams])
     ]
 
     /// Group of the page, spoken with its title.
@@ -95,7 +94,6 @@ struct AppView: View {
     @State var draftJob = JobDraft()
     @State var showingAccount = false
     @State var showingJob = false
-    @State var showingUpdate = false
     @State var accountError = ""
     @State var jobError = ""
     @State var accountSubmitting = false
@@ -125,46 +123,74 @@ struct AppView: View {
     @State var showingServerAddress = false
     @State var showingCommands = false
     @AppStorage("sidebarHidden") var sidebarHidden = false
+    /// Too narrow for both columns. The sidebar then hides by itself and comes back with the width.
+    @State private var narrow = false
+    @State private var openedWhileNarrow = false
     @AppStorage(AppAppearance.key) var appearance = AppAppearance.system
 
     var body: some View {
         root
-            .frame(minWidth: 1100, minHeight: 700)
+            .frame(minWidth: 940, minHeight: 620)
             .background(AppPalette.ground)
             .overlay { commandPalette }
-            // One owner for ⌘K, so it opens and closes with the sidebar shown or hidden.
-            .background {
-                if model.authenticated || model.restoring {
-                    Button("Tìm nhanh", action: toggleCommands).keyboardShortcut("k").opacity(0).accessibilityHidden(true)
-                }
-            }
-            .ignoresSafeArea(.container, edges: .top)
+            .background { if signedIn { shortcuts } }
             .font(GPType.body)
             .foregroundStyle(AppPalette.ink, AppPalette.inkMuted, AppPalette.inkFaint)
-            .animation(Motion.page, value: model.authenticated || model.restoring)
+            .animation(Motion.page, value: signedIn)
             .modifier(AppSheets(app: self))
+            .modifier(UpdateSheetHost(center: model.updates) { model.restartRisks + (gitModel.busy ? ["Git đang chạy một lệnh"] : []) })
             .modifier(AppBackgroundWork(model: model, gitModel: gitModel, page: page))
             .buttonStyle(.quiet)
+            .onGeometryChange(for: Bool.self) { $0.size.width < 1060 } action: { narrow = $0; openedWhileNarrow = false }
             .onAppear { if appearance != .system { appearance.apply() } }
             .onChange(of: appearance) { appearance.apply() }
     }
 
+    private var signedIn: Bool { model.authenticated || model.restoring }
+
     @ViewBuilder private var root: some View {
-        if model.authenticated || model.restoring {
-            HStack(spacing: 0) {
-                if !sidebarHidden {
-                    sidebar.frame(width: 212)
-                        .background(AppPalette.ground)
-                        .overlay(alignment: .trailing) { Rectangle().fill(AppPalette.hairline).frame(width: 1) }
-                        .transition(reduceMotion ? .opacity : .move(edge: .leading))
-                }
+        if signedIn {
+            NavigationSplitView(columnVisibility: columns) {
+                AppSidebar(app: self, updates: model.updates)
+                    .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 280)
+            } detail: {
                 detail.background(AppPalette.canvas)
+                    .navigationTitle(page.title)
+                    .navigationSubtitle(subtitle)
+                    .toolbar { toolbar }
             }
-            .clipped()
             .transition(.opacity)
         } else {
-            LoginView(model: model, showingServerAddress: $showingServerAddress).transition(.opacity)
+            LoginView(model: model, showingServerAddress: $showingServerAddress)
+                .ignoresSafeArea(.container, edges: .top)
+                .navigationTitle("GitPulse")
+                .toolbar(removing: .title)
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .transition(.opacity)
         }
+    }
+
+    var sidebarVisible: Bool { narrow ? openedWhileNarrow : !sidebarHidden }
+
+    private var columns: Binding<NavigationSplitViewVisibility> {
+        Binding(get: { sidebarVisible ? .all : .detailOnly }, set: { setSidebar($0 != .detailOnly) })
+    }
+
+    private func setSidebar(_ visible: Bool) {
+        if narrow { openedWhileNarrow = visible } else { sidebarHidden = !visible }
+    }
+
+    /// One owner for the shortcuts, so they work with the sidebar shown or hidden.
+    private var shortcuts: some View {
+        Group {
+            Button("Tìm nhanh", action: toggleCommands).keyboardShortcut("k")
+            Button("Ẩn hoặc hiện thanh bên") { withAnimation(reduceMotion ? nil : Motion.sidebar) { setSidebar(!sidebarVisible) } }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+            ForEach(AppPage.sections.flatMap(\.pages) + [.settings], id: \.self) { item in
+                if let key = item.shortcut { Button(item.title) { open(item) }.keyboardShortcut(KeyEquivalent(key), modifiers: .command) }
+            }
+        }
+        .buttonStyle(.plain).opacity(0).accessibilityHidden(true)
     }
 
     // MARK: Commands
@@ -176,7 +202,7 @@ struct AppView: View {
         }
     }
 
-    private func toggleCommands() {
+    func toggleCommands() {
         withAnimation(Motion.paletteOut) { showingCommands.toggle() }
     }
 
@@ -193,7 +219,8 @@ struct AppView: View {
             loginRequest = BitbucketLoginRequest(forPipeline: true)
         })
         list.append(AppCommand(title: "Kiểm tra cập nhật", group: "Thao tác", symbol: "arrow.down.circle") {
-            Task { await model.checkForUpdate(manual: true) }
+            model.updates.presenting = true
+            model.updates.perform(.check)
         })
         for option in AppAppearance.allCases where option != appearance {
             list.append(AppCommand(title: "Giao diện: \(option.title)", group: "Thao tác", symbol: "circle.lefthalf.filled") {
@@ -203,64 +230,7 @@ struct AppView: View {
         return list
     }
 
-    // MARK: Sidebar
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // The window buttons sit in this strip.
-            Color.clear.frame(height: 44).contentShape(Rectangle()).gesture(WindowDragGesture())
-            HStack(spacing: 10) {
-                AppLogo(size: 28)
-                Text("GitPulse").font(.system(size: 16, weight: .semibold))
-                Spacer(minLength: 0)
-                Text(AppModel.version).font(GPType.meta).monospacedDigit().foregroundStyle(AppPalette.inkMuted)
-                    .accessibilityLabel("Phiên bản \(AppModel.version)")
-            }
-            .padding(.leading, Space.xs).padding(.trailing, Space.s)
-            .accessibilityElement(children: .combine)
-            SearchField(action: toggleCommands).padding(.top, 14)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(AppPage.sections, id: \.title) { section in
-                        if !section.title.isEmpty {
-                            Text(section.title).font(.system(size: 12, weight: .medium)).foregroundStyle(AppPalette.inkMuted)
-                                .padding(.leading, Space.m).padding(.top, Space.l).padding(.bottom, Space.xs)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        ForEach(section.pages, id: \.self) { sidebarItem($0) }
-                    }
-                }
-                .padding(.top, Space.m)
-            }
-            .scrollIndicators(.never)
-            sidebarFooter
-        }
-        .padding(.horizontal, Space.m)
-        .padding(.bottom, Space.m)
-        // One marker for the whole list, so it glides from row to row.
-        .backgroundPreferenceValue(SelectedRowKey.self) { anchor in
-            GeometryReader { proxy in
-                if let anchor {
-                    let row = proxy[anchor]
-                    SidebarMarker().frame(width: row.width, height: row.height).offset(x: row.minX, y: row.minY)
-                        .animation(reduceMotion ? nil : Motion.marker, value: page)
-                }
-            }
-        }
-    }
-
-    private func sidebarItem(_ item: AppPage) -> some View {
-        SidebarButton(title: item.title, symbol: item.symbol, badge: badge(for: item), shortcut: item.shortcut,
-                      selected: page == item || (item == .settings && page == .townBoard)) { open(item) }
-    }
-
-    private func badge(for item: AppPage) -> Int {
-        switch item {
-        case .unfinishedPRs: return model.unsuccessfulPRs.count
-        case .queue: return model.queueItems.count
-        default: return 0
-        }
-    }
+    // MARK: Navigation
 
     func open(_ item: AppPage) { page = item }
 
@@ -270,39 +240,6 @@ struct AppView: View {
         runDeselected = false
         selectedRunId = id
         open(.runs)
-    }
-
-    private var sidebarFooter: some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            if let update = model.availableUpdate {
-                Button { showingUpdate = true } label: {
-                    HStack(spacing: Space.s) {
-                        if model.updateBusy { ProgressView().controlSize(.small) } else {
-                            Image(systemName: "arrow.down.circle.fill").accessibilityHidden(true)
-                        }
-                        Text(model.updateBusy ? "Đang cập nhật…" : "Cập nhật \(update.version)")
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.primaryAction)
-                .padding(.bottom, Space.s)
-                .transition(.opacity)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                Image(systemName: connectionTone.symbol).font(.system(size: 12)).foregroundStyle(connectionTone.color)
-                    .frame(width: 20).accessibilityHidden(true)
-                Text("Server: \(connectionText)").fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
-            .padding(.horizontal, Space.m).padding(.vertical, 6)
-            .help(connectionHelp)
-            .accessibilityElement(children: .combine)
-            sidebarItem(.settings)
-        }
-        .padding(.top, Space.s)
-        .animation(Motion.fade, value: model.availableUpdate?.version)
     }
 
     var connectionTone: Tone {
@@ -316,15 +253,10 @@ struct AppView: View {
         return model.connectionIssue.isEmpty ? "Đã kết nối" : "Mất kết nối"
     }
 
-    private var connectionHelp: String {
-        model.connectionIssue.isEmpty ? model.server : model.server + "\n" + model.connectionIssue
-    }
-
     // MARK: Detail
 
     private var detail: some View {
         VStack(spacing: 0) {
-            topBar
             sessionNotice
             ZStack(alignment: .top) {
                 if model.restoring { loadingPage } else { selectedPage.id(page).pageRise() }
@@ -336,26 +268,35 @@ struct AppView: View {
         .overlay(alignment: .bottom) { toast }
     }
 
-    private var topBar: some View {
-        PageToolbar(page: page, refreshedText: refreshedText, inset: sidebarHidden ? 78 : Space.m) {
-            IconButton(label: sidebarHidden ? "Hiện thanh bên (⌃⌘S)" : "Ẩn thanh bên (⌃⌘S)", symbol: "sidebar.leading") {
-                withAnimation(reduceMotion ? nil : Motion.sidebar) { sidebarHidden.toggle() }
+    private var subtitle: String {
+        [page.section == page.title ? "" : page.section, refreshedText].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if page == .townBoard {
+            ToolbarItem(placement: .navigation) {
+                Button { open(.settings) } label: { Label("Quay lại Cài đặt", systemImage: "chevron.left") }
+                    .buttonStyle(.automatic).help("Quay lại Cài đặt")
             }
-            .keyboardShortcut("s", modifiers: [.command, .control])
-            if sidebarHidden {
-                IconButton(label: "Tìm nhanh trang và thao tác (⌘K)", symbol: "magnifyingglass", action: toggleCommands)
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            if !sidebarVisible {
+                Button(action: toggleCommands) { Label("Tìm nhanh", systemImage: "magnifyingglass") }
+                    .buttonStyle(.automatic).help("Tìm nhanh trang và thao tác (⌘K)")
             }
-            if page == .townBoard {
-                IconButton(label: "Quay lại Cài đặt", symbol: "chevron.left") { open(.settings) }
-            }
-        } trailing: {
             if page != .git {
-                IconButton(label: "Làm mới (⌘R)", symbol: "arrow.clockwise", busy: pageLoading) { refreshPage() }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .disabled(pageLoading || model.restoring || model.needsReauth)
+                Button { refreshPage() } label: {
+                    if pageLoading { ProgressView().controlSize(.small).accessibilityLabel("Đang làm mới") } else {
+                        Label("Làm mới", systemImage: "arrow.clockwise")
+                    }
+                }
+                .buttonStyle(.automatic).help("Làm mới (⌘R)")
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(pageLoading || model.restoring || model.needsReauth)
             }
             if createInToolbar {
-                Button { newJob() } label: { Label("Tạo job", systemImage: "plus") }.buttonStyle(.primaryAction)
+                Button { newJob() } label: { Label("Tạo job", systemImage: "plus").labelStyle(.titleAndIcon) }
+                    .buttonStyle(.borderedProminent).tint(AppPalette.accentFill).help("Tạo job tự động duyệt PR")
             }
         }
     }
@@ -380,7 +321,8 @@ struct AppView: View {
         }
     }
 
-    private func refreshPage() {
+    func refreshPage(_ item: AppPage? = nil) {
+        let page = item ?? page
         Task {
             switch page {
             case .unfinishedPRs: await model.fetchUnsuccessfulPRs()
@@ -562,128 +504,6 @@ func runLabel(_ status: String) -> String {
     }
 }
 
-/// One page title on a bar that moves the window.
-private struct PageToolbar<Leading: View, Trailing: View>: View {
-    let page: AppPage
-    let refreshedText: String
-    let inset: CGFloat
-    @ViewBuilder let leading: Leading
-    @ViewBuilder let trailing: Trailing
-
-    var body: some View {
-        HStack(spacing: Space.xs) {
-            leading
-            Text(page.title).font(GPType.title).lineLimit(1)
-                .padding(.leading, Space.xs)
-                .help(page.summary)
-                .accessibilityLabel(page.section.isEmpty ? page.title : "\(page.section), \(page.title)")
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: Space.m)
-            Text(refreshedText).font(GPType.meta).monospacedDigit().foregroundStyle(AppPalette.inkMuted).fixedSize()
-            trailing
-        }
-        .padding(.leading, inset)
-        .padding(.trailing, Space.page)
-        .frame(height: 52)
-        .background { Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture()) }
-        .overlay(alignment: .bottom) { Hairline() }
-    }
-}
-
-/// Frame of the selected row, read by the sidebar to place its marker.
-private struct SelectedRowKey: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
-}
-
-private struct SidebarMarker: View {
-    var body: some View {
-        RoundedRectangle(cornerRadius: Radius.selection, style: .continuous).fill(AppPalette.navSelected)
-            .overlay(alignment: .leading) {
-                Capsule().fill(AppPalette.blue).frame(width: 3, height: 18).padding(.leading, 3)
-            }
-            .accessibilityHidden(true)
-    }
-}
-
-private struct SidebarButton: View {
-    let title: String
-    let symbol: String
-    let badge: Int
-    let shortcut: Character?
-    let selected: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: Space.s) {
-                Image(systemName: symbol).font(.system(size: 15, weight: selected ? .semibold : .regular)).frame(width: 20)
-                    .foregroundStyle(selected ? AppPalette.blue : AppPalette.inkMuted).accessibilityHidden(true)
-                Text(title).font(.system(size: 13, weight: selected ? .semibold : .medium)).lineLimit(1)
-                Spacer(minLength: 0)
-                if badge > 0 {
-                    Text("\(badge)").font(.system(size: 12, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(AppPalette.inkMuted).contentTransition(.numericText())
-                } else if hovering, let shortcut {
-                    KeyHint(keys: "⌘\(shortcut)")
-                }
-            }
-            .foregroundStyle(selected ? AppPalette.blue : AppPalette.ink)
-            .padding(.horizontal, Space.m)
-            .frame(height: 34)
-            .contentShape(Rectangle())
-            .background {
-                RoundedRectangle(cornerRadius: Radius.selection, style: .continuous)
-                    .fill(hovering && !selected ? AppPalette.navHover : .clear)
-            }
-        }
-        .buttonStyle(.plain)
-        .modifier(PageShortcut(key: shortcut))
-        .anchorPreference(key: SelectedRowKey.self, value: .bounds) { selected ? $0 : nil }
-        .onHover { hovering = $0 }
-        .animation(Motion.hover, value: hovering)
-        .accessibilityLabel(badge > 0 ? "\(title), \(badge) mục" : title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-private struct PageShortcut: ViewModifier {
-    let key: Character?
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if let key { content.keyboardShortcut(KeyEquivalent(key), modifiers: .command) } else { content }
-    }
-}
-
-/// Looks like a search field and opens the command palette.
-private struct SearchField: View {
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: Space.s) {
-                Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).frame(width: 20).accessibilityHidden(true)
-                Text("Tìm nhanh")
-                Spacer(minLength: 0)
-                KeyHint(keys: "⌘K")
-            }
-            .foregroundStyle(AppPalette.inkMuted)
-            .padding(.leading, Space.m).padding(.trailing, 7)
-            .frame(height: 32)
-            .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: Radius.selection, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.selection, style: .continuous)
-                .strokeBorder(hovering ? AppPalette.stroke : AppPalette.hairline))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(Motion.hover, value: hovering)
-        .accessibilityLabel("Tìm nhanh trang và thao tác")
-    }
-}
-
 /// Sheets and confirmations that any page can raise.
 private struct AppSheets: ViewModifier {
     let app: AppView
@@ -692,7 +512,6 @@ private struct AppSheets: ViewModifier {
         content
             .sheet(isPresented: app.$showingAccount) { app.accountForm }
             .sheet(isPresented: app.$showingJob) { app.jobForm }
-            .sheet(isPresented: app.$showingUpdate) { UpdateSheet(model: app.model) }
             .sheet(isPresented: app.$showingPipelineConfig) { app.pipelineConfigSheet }
             // On the root view: Accounts, Overview and the server page all open it.
             .sheet(item: app.$loginRequest) { request in
@@ -705,21 +524,45 @@ private struct AppSheets: ViewModifier {
             .confirmationDialog("Xóa Bitbucket account?", isPresented: present(app.$accountToDelete),
                                 presenting: app.accountToDelete) { account in
                 Button("Xóa account", role: .destructive) { Task { await app.model.deleteAccount(account.id) } }
+                Button("Hủy", role: .cancel) {}
             } message: { _ in Text("Không thể khôi phục token đã xóa. Account đang được job sử dụng sẽ không bị xóa.") }
             .confirmationDialog("Xóa job?", isPresented: present(app.$jobToDelete), presenting: app.jobToDelete) { job in
                 Button("Xóa job", role: .destructive) { Task { await app.model.deleteJob(job) } }
+                Button("Hủy", role: .cancel) {}
             } message: { _ in Text("Nếu job còn lượt đang chạy, hãy Restart Worker rồi hủy lượt treo trong Lịch sử chạy trước. Xóa job không thể hoàn tác.") }
             .confirmationDialog("Hủy lượt chạy bị treo?", isPresented: present(app.$runToCancel), presenting: app.runToCancel) { run in
                 Button("Hủy lượt chạy", role: .destructive) { Task { await app.model.cancelStuckRun(run) } }
+                Button("Để nguyên", role: .cancel) {}
             } message: { _ in Text("Chỉ hủy được khi Worker đã báo heartbeat mới và không còn chạy lượt này. Kết quả trên Bitbucket trước khi hủy có thể chưa xác định; kiểm tra PR trước khi chạy lại.") }
             .confirmationDialog("Đăng xuất khỏi GitPulse?", isPresented: app.$confirmingLogout) {
                 Button("Đăng xuất", role: .destructive) { Task { await app.model.logout() } }
+                Button("Hủy", role: .cancel) {}
             } message: { Text("Mật khẩu đã nhớ trên Mac này sẽ bị xóa. Worker vẫn chạy nền.") }
     }
 
     private func present<Item>(_ item: Binding<Item?>) -> Binding<Bool> {
         Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
     }
+}
+
+/// The update window. It watches the update itself, so progress does not redraw the pages.
+private struct UpdateSheetHost: ViewModifier {
+    @ObservedObject var center: UpdateCenter
+    let risks: () -> [String]
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $center.presenting) { UpdateCenterView(center: center, risks: risks).interactiveDismissDisabled(center.phase.isInstalling) }
+            .onReceive(NotificationCenter.default.publisher(for: .checkForAppUpdate)) { _ in
+                center.presenting = true
+                center.perform(.check)
+            }
+    }
+}
+
+extension Notification.Name {
+    /// Sent by the app menu.
+    static let checkForAppUpdate = Notification.Name("GitPulse.checkForAppUpdate")
 }
 
 /// Launch, timers and wake-up. Nothing here waits for anything else.
@@ -736,7 +579,7 @@ private struct AppBackgroundWork: ViewModifier {
             .task {
                 model.restoreLogin()
                 model.reportFinishedUpdate()
-                async let update: Void = model.checkForUpdate()
+                async let update: Void = model.updates.check()
                 async let vpn: Void = model.checkVpnHealth()
                 _ = await (update, vpn)
             }
@@ -747,7 +590,7 @@ private struct AppBackgroundWork: ViewModifier {
                 model.pollTeamsPRs()
             }
             .onReceive(Self.refreshTick) { _ in Task { await model.refreshIfIdle() } }
-            .onReceive(Self.updateTick) { _ in Task { await model.checkForUpdate() } }
+            .onReceive(Self.updateTick) { _ in Task { await model.updates.check() } }
             .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                 Task { await model.resume() }
             }
@@ -769,7 +612,12 @@ private struct AppBackgroundWork: ViewModifier {
 @main struct BitbucketPRApproverApp: App {
     var body: some Scene {
         WindowGroup { AppView() }
-            .windowStyle(.hiddenTitleBar)
+            .windowToolbarStyle(.unified)
             .defaultSize(width: 1280, height: 820)
+            .commands {
+                CommandGroup(after: .appInfo) {
+                    Button("Kiểm tra cập nhật…") { NotificationCenter.default.post(name: .checkForAppUpdate, object: nil) }
+                }
+            }
     }
 }

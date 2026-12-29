@@ -3,40 +3,23 @@ import SwiftUI
 extension AppView {
     var jobsPage: some View {
         GeometryReader { proxy in
-            let wide = proxy.size.width >= wideDetail
-            PageBody(maxWidth: 1160) {
+            PageBody(maxWidth: 1160, spacing: Space.l) {
                 if model.jobs.isEmpty {
                     if model.busy {
                         SectionGroup("Đang tải job") { ForEach(0..<4, id: \.self) { _ in SkeletonRow() } }
                     } else {
                         EmptyState(symbol: "checkmark.seal", title: "Chưa có job",
-                                   message: "Tạo job Dry Run đầu tiên để kiểm tra rule và kết nối Bitbucket.") {
+                                   message: "Tạo job Dry Run đầu tiên để kiểm tra rule và kết nối Bitbucket.", art: .approval) {
                             Button("Tạo job…") { newJob() }.buttonStyle(.primaryAction)
                         }
                         .padding(.top, 40)
                     }
                 } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                            Text("\(model.jobs.count) job").font(GPType.section).accessibilityAddTraits(.isHeader)
-                            Text("Mỗi job dùng một Worker; Worker chạy lần lượt từng job.").foregroundStyle(AppPalette.inkMuted)
-                        }
-                        .padding(.bottom, Space.l)
-                        ShareColumns(shares: jobShares(wide)) {
-                            Text("Job")
-                            Text("Worker và lịch")
-                            if wide { Text("Tự merge") }
-                            Text("Trạng thái")
-                            Color.clear.frame(height: 1)
-                        }
-                        .font(GPType.meta).foregroundStyle(AppPalette.inkMuted).padding(.bottom, Space.s)
-                        .accessibilityHidden(true)
-                        Hairline()
+                    jobsSummary
+                    LazyVStack(spacing: Space.l) {
                         ForEach(Array(model.jobs.enumerated()), id: \.element.id) { index, job in
-                            if index > 0 { RowDivider(inset: 44) }
-                            jobRow(job, wide: wide).entrance("jobs", index: index)
+                            jobCard(job, wide: proxy.size.width >= 900).entrance("jobs", index: index)
                         }
-                        Hairline()
                     }
                 }
                 if model.jobs.contains(where: { $0.executionMode != "worker" }) {
@@ -47,58 +30,140 @@ extension AppView {
         }
     }
 
-    private func jobShares(_ wide: Bool) -> [CGFloat] { wide ? [30, 18, 16, 13, 23] : [35, 22, 16, 27] }
-
-    private func jobRow(_ job: Job, wide: Bool) -> some View {
-        let runsHere = job.executionMode == "worker" && job.workerId == model.localWorkerId && !(job.accountId ?? "").isEmpty
-        let branches = (job.rules.mergeTargetBranches ?? []).joined(separator: ", ")
-        let merge = job.autoMergeOnSuccessfulBuild == true ? "Tự merge: \(branches.isEmpty ? "chưa chọn branch" : branches)" : ""
-        return ShareColumns(shares: jobShares(wide)) {
-            HStack(alignment: .top, spacing: Space.m) {
-                IconTile(symbol: job.enabled ? "bolt.fill" : "pause.fill", tone: job.enabled ? .info : .neutral)
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text(job.name).font(GPType.row).fixedSize(horizontal: false, vertical: true)
-                    Text("\(job.rules.repositories.count) repo").foregroundStyle(AppPalette.inkMuted)
-                        .help(job.rules.repositories.joined(separator: "\n"))
-                    if !wide, !merge.isEmpty { Text(merge).foregroundStyle(AppPalette.inkMuted).fixedSize(horizontal: false, vertical: true) }
-                    if let description = job.description, !description.isEmpty {
-                        Text(description).font(GPType.meta).foregroundStyle(AppPalette.inkMuted).lineLimit(2).help(description)
-                    }
-                }
-            }
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(model.workers.first { $0.id == job.workerId }?.name ?? "Chưa gán Worker").lineLimit(2)
-                Text("Mỗi \(job.intervalSeconds) giây").foregroundStyle(AppPalette.inkMuted).monospacedDigit()
-            }
-            if wide { Text(merge.isEmpty ? "Không" : branches.isEmpty ? "Chưa chọn branch" : branches).foregroundStyle(AppPalette.inkMuted) }
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                StateLabel(job.enabled ? "Đang bật" : "Tạm dừng", tone: job.enabled ? .success : .neutral,
-                           symbol: job.enabled ? "checkmark.circle.fill" : "pause.circle.fill")
-                if job.dryRun { StateLabel("Dry Run", tone: .warning, symbol: "eye") }
-            }
-            HStack(spacing: Space.s) {
-                Spacer(minLength: 0)
-                if runsHere {
-                    Button(job.dryRun ? "Chạy thử" : "Chạy ngay") {
-                        Task {
-                            model.selectedWorkerId = job.workerId ?? ""
-                            await model.runJob(job)
-                            openRun(nil)
-                        }
-                    }
-                } else {
-                    Button("Thiết lập Mac…") { setUpOnThisMac(job) }
-                }
-                RowMenu(label: "Thao tác khác với \(job.name)") {
-                    Button(job.enabled ? "Tạm dừng" : "Bật lại") { Task { await model.toggle(job) } }
-                    Button("Sửa…") { edit(JobDraft(job)) }
-                    Divider()
-                    Button("Xóa…", role: .destructive) { jobToDelete = job }
-                }
+    private var jobsSummary: some View {
+        let on = model.jobs.filter(\.enabled)
+        let live = on.filter { !$0.dryRun }.count
+        return FitLine(minLeading: 260) {
+            Text("Mỗi job dùng một Worker; Worker chạy lần lượt từng job.").foregroundStyle(AppPalette.inkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Space.l) {
+                StateLabel("\(live) đang chạy thật", tone: live > 0 ? .success : .neutral, symbol: "bolt.fill")
+                StateLabel("\(on.count - live) chạy thử", tone: on.count > live ? .warning : .neutral, symbol: "eye")
+                StateLabel("\(model.jobs.count - on.count) tạm dừng", tone: .neutral, symbol: "pause.circle")
             }
         }
-        .padding(.vertical, 14)
-        .frame(minHeight: 72)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Live and Dry Run differ in colour, symbol and words, so one is never read as the other.
+    private func jobMode(_ job: Job) -> (text: String, note: String, tone: Tone, symbol: String) {
+        job.dryRun ? ("Dry Run", "Chỉ mô phỏng, không gửi gì lên Bitbucket", .warning, "eye")
+            : ("Chạy thật", "Approve thật trên Bitbucket", .success, "bolt.fill")
+    }
+
+    private func jobCard(_ job: Job, wide: Bool) -> some View {
+        let runsHere = job.executionMode == "worker" && job.workerId == model.localWorkerId && !(job.accountId ?? "").isEmpty
+        let mode = jobMode(job)
+        let run = model.runs.first { $0.jobId == job.id }
+        return VStack(alignment: .leading, spacing: 0) {
+            FitLine(minLeading: 300) {
+                HStack(alignment: .top, spacing: Space.m) {
+                    IconTile(symbol: job.enabled ? mode.symbol : "pause.fill", tone: job.enabled ? mode.tone : .neutral, size: 40)
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text(job.name).font(GPType.section).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        HStack(spacing: Space.s) {
+                            StateLabel(mode.text, tone: mode.tone, symbol: mode.symbol, emphasis: true).help(mode.note)
+                            StateLabel(job.enabled ? "Đang bật" : "Tạm dừng", tone: job.enabled ? .success : .neutral,
+                                       symbol: job.enabled ? "checkmark.circle.fill" : "pause.circle.fill")
+                        }
+                        if let description = job.description, !description.isEmpty {
+                            Text(description).foregroundStyle(AppPalette.inkMuted).lineLimit(2).help(description)
+                        }
+                    }
+                }
+                HStack(spacing: Space.s) {
+                    if runsHere {
+                        Button {
+                            Task {
+                                model.selectedWorkerId = job.workerId ?? ""
+                                await model.runJob(job)
+                                openRun(nil)
+                            }
+                        } label: { Label(job.dryRun ? "Chạy thử" : "Chạy ngay", systemImage: "play.fill") }
+                    } else {
+                        Button("Thiết lập Mac…") { setUpOnThisMac(job) }
+                    }
+                    RowMenu(label: "Thao tác khác với \(job.name)") {
+                        Button(job.enabled ? "Tạm dừng" : "Bật lại") { Task { await model.toggle(job) } }
+                        Button("Sửa…") { edit(JobDraft(job)) }
+                        Divider()
+                        Button("Xóa…", role: .destructive) { jobToDelete = job }
+                    }
+                }
+            }
+            .padding(Space.l)
+            Hairline()
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.l, alignment: .topLeading), count: wide ? 4 : 2),
+                      alignment: .leading, spacing: Space.l) {
+                jobFact("Phạm vi", "\(job.rules.repositories.count) repo", note: job.rules.repositories.joined(separator: ", "),
+                        help: job.rules.repositories.joined(separator: "\n"))
+                jobFact("Lịch", intervalText(job.intervalSeconds),
+                        note: model.workers.first { $0.id == job.workerId }?.name ?? "Chưa gán Worker")
+                jobFact("Tự merge", mergeText(job), note: job.autoMergeOnSuccessfulBuild == true && job.dryRun ? "Dry Run không merge" : "")
+                jobLastRun(job, run)
+            }
+            .padding(Space.l)
+        }
+        .insetSurface()
+    }
+
+    private func jobFact(_ label: String, _ value: String, note: String, help: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
+            Text(value).font(GPType.row).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            if !note.isEmpty { Text(note).font(GPType.meta).foregroundStyle(AppPalette.inkMuted).lineLimit(2) }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .help(help ?? note)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The loaded history belongs to the selected Worker, so a job of another one may only have a time.
+    @ViewBuilder private func jobLastRun(_ job: Job, _ run: WorkerRun?) -> some View {
+        let time = run?.createdAt ?? job.lastRunAt
+        let next = nextRun(job, after: time)
+        if let run {
+            Button { openRun(run.executionId) } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Lần chạy gần nhất").font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
+                    HStack(spacing: 5) {
+                        Image(systemName: runSymbol(run.status)).font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(runTone(run.status).color).accessibilityHidden(true)
+                        Text("\(runLabel(run.status)) · \(relativeDate(run.createdAt))").font(GPType.row)
+                            .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                    }
+                    if !next.isEmpty { Text(next).font(GPType.meta).foregroundStyle(AppPalette.inkMuted) }
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Mở lượt chạy lúc \(displayDate(run.createdAt))")
+        } else {
+            jobFact("Lần chạy gần nhất", time.map(relativeDate) ?? "Chưa ghi nhận", note: next, help: time.map(displayDate))
+        }
+    }
+
+    /// The server gives no next time, so this is the last one plus the interval and says so.
+    private func nextRun(_ job: Job, after time: String?) -> String {
+        guard job.enabled else { return "Không có lịch khi tạm dừng" }
+        guard let last = time.flatMap(parsedDate) else { return "" }
+        let next = last.addingTimeInterval(Double(job.intervalSeconds))
+        return next > Date() ? "Dự kiến chạy tiếp khoảng \(clockTime(next))" : ""
+    }
+
+    private func mergeText(_ job: Job) -> String {
+        guard job.autoMergeOnSuccessfulBuild == true else { return "Không" }
+        let branches = (job.rules.mergeTargetBranches ?? []).joined(separator: ", ")
+        return branches.isEmpty ? "Chưa chọn branch" : "Vào \(branches)"
+    }
+
+    private func intervalText(_ seconds: Int) -> String {
+        if seconds >= 3600, seconds % 3600 == 0 { return "Mỗi \(seconds / 3600) giờ" }
+        if seconds >= 60, seconds % 60 == 0 { return "Mỗi \(seconds / 60) phút" }
+        return "Mỗi \(seconds) giây"
     }
 
     private func edit(_ draft: JobDraft, hint: String = "") {
@@ -155,11 +220,15 @@ extension AppView {
                     }
                 } header: { Text("Chọn PR nào") } footer: {
                     Text("Worker approve khi commit nguồn có ít nhất một pipeline PR hoặc deployment thành công.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Section("Lịch chạy") {
                     Toggle("Bật lịch tự động", isOn: $draftJob.enabled)
-                    Stepper("Chu kỳ: \(draftJob.intervalSeconds) giây", value: $draftJob.intervalSeconds, in: 10...86400, step: 5)
+                    Stepper("Chu kỳ: \(intervalText(draftJob.intervalSeconds).replacingOccurrences(of: "Mỗi ", with: ""))", value: $draftJob.intervalSeconds, in: 10...86400, step: 5)
                     Toggle("Dry Run: chỉ mô phỏng, chưa approve thật", isOn: $draftJob.dryRun)
+                    if !draftJob.dryRun {
+                        formNote("Chạy thật: Worker sẽ approve các PR khớp rule trên Bitbucket.", .warning)
+                    }
                 }
                 Section("Merge") {
                     Toggle("Tự merge sau approve và CI thành công", isOn: $draftJob.autoMergeOnSuccessfulBuild)
@@ -239,6 +308,7 @@ extension AppView {
                     Text(draftAccount.id == nil ? "Thêm tài khoản Bitbucket" : "Sửa tài khoản Bitbucket")
                 } footer: {
                     Text("Token được mã hóa trên server và trong kho bảo mật của máy này.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .formStyle(.grouped).scrollContentBackground(.hidden).tint(AppPalette.switchOn)

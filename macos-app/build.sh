@@ -7,7 +7,7 @@ app="$script_dir/dist/Bitbucket PR Approver.app"
 objects="$(/usr/bin/mktemp -d)"
 trap '/bin/rm -rf "$objects"' EXIT
 /bin/mkdir -p /tmp/swift-modules
-sources=("$script_dir"/*.swift)
+sources=("$script_dir"/*.swift "$script_dir"/DesignSystem/**/*.swift)
 (cd "$objects" && /usr/bin/swiftc -c -parse-as-library -module-name BitbucketPRApprover -enable-batch-mode -j 6 \
   -module-cache-path /tmp/swift-modules -target arm64-apple-macos15.0 $sources)
 /usr/bin/swiftc -target arm64-apple-macos15.0 -framework SwiftUI -framework AppKit -framework WebKit -framework IOKit \

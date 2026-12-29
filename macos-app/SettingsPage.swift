@@ -88,7 +88,7 @@ extension AppView {
             }
             if model.accounts.isEmpty {
                 EmptyState(symbol: "key.horizontal", title: "Chưa có tài khoản",
-                           message: "Đăng nhập Bitbucket để dùng cho job và theo dõi PR.") {
+                           message: "Đăng nhập Bitbucket để dùng cho job và theo dõi PR.", art: .approval) {
                     Button("Đăng nhập Bitbucket") { loginBitbucket(.newAccount) }.buttonStyle(.primaryAction)
                 }
             }
@@ -153,7 +153,7 @@ extension AppView {
                 }
             } else {
                 EmptyState(symbol: "desktopcomputer", title: "Chưa ghép Worker trên Mac này",
-                           message: "App tự chuẩn bị Worker và cho chạy nền.") {
+                           message: "App tự chuẩn bị Worker và cho chạy nền.", art: .worker) {
                     Button("Ghép và chạy nền") { Task { await model.connectWorker() } }
                         .buttonStyle(.primaryAction).disabled(model.busy)
                 }
@@ -247,26 +247,8 @@ extension AppView {
             }
             .padding(.horizontal, Space.l).padding(.vertical, Space.m)
             Hairline()
-            FitLine(minLeading: 200) {
-                HStack(spacing: Space.s) {
-                    if model.updateChecking { ProgressView().controlSize(.small) }
-                    if !model.updateMessage.isEmpty {
-                        Text(model.updateMessage).font(GPType.body).foregroundStyle(AppPalette.inkMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                }
-                HStack(spacing: Space.s) {
-                    Button("Hiện trong Finder") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
-                    if let update = model.availableUpdate {
-                        Button("Cập nhật \(update.version)…") { showingUpdate = true }.buttonStyle(.primaryAction)
-                    } else {
-                        Button("Kiểm tra cập nhật") { Task { await model.checkForUpdate(manual: true) } }
-                            .disabled(model.updateChecking)
-                    }
-                }
-            }
-            .padding(.horizontal, Space.l).padding(.vertical, Space.m)
+            UpdateSettingsRow(center: model.updates)
+                .padding(.horizontal, Space.l).padding(.vertical, Space.m)
         }
     }
 
@@ -346,6 +328,51 @@ private struct VpnLatencyText: View {
     var body: some View {
         if let value = latency.milliseconds {
             Text("· \(value) ms").contentTransition(.numericText())
+        }
+    }
+}
+
+/// Where updating stands, with the same actions as the update window.
+private struct UpdateSettingsRow: View {
+    @ObservedObject var center: UpdateCenter
+
+    var body: some View {
+        FitLine(minLeading: 200) {
+            HStack(spacing: Space.m) {
+                if center.phase.isActive || center.phase == .paused {
+                    CircularUpdateProgress(fraction: center.phase == .downloading || center.phase == .paused ? center.meter.fraction : nil, size: 20)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cập nhật").font(GPType.row).foregroundStyle(AppPalette.ink)
+                    Text(detail).font(GPType.meta).foregroundStyle(AppPalette.inkMuted).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: Space.s) {
+                Button("Hiện trong Finder") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+                if center.phase.isWorking || center.manifest != nil {
+                    Button("Xem bản cập nhật") { center.show() }.buttonStyle(.primaryAction)
+                } else {
+                    Button("Kiểm tra cập nhật") { center.perform(.check) }
+                }
+            }
+        }
+    }
+
+    private var detail: String {
+        switch center.phase {
+        case .idle: "App tự kiểm tra bản mới trong lúc đang mở."
+        case .checking: "Đang kiểm tra bản mới…"
+        case .upToDate:
+            "Bạn đang dùng bản mới nhất" + (center.lastChecked.map { ", kiểm tra lúc \($0.formatted(date: .omitted, time: .shortened))." } ?? ".")
+        case .available: "Có bản \(center.pendingVersion ?? ""), chưa tải."
+        case .downloading: "Đang tải \(center.meter.percentText ?? "") · \(center.meter.amountText)"
+        case .paused: "Đã tạm dừng · \(center.meter.amountText)"
+        case .verifying: "Đang xác minh bản tải về…"
+        case .ready: "Bản \(center.pendingVersion ?? "") đã sẵn sàng, chờ khởi động lại."
+        case .installing, .restarting: "Đang cài đặt…"
+        case .failed(_, let reason, _): reason
         }
     }
 }

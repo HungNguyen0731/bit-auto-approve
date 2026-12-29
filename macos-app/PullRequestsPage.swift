@@ -52,13 +52,13 @@ struct UnsuccessfulPRsView: View {
                     } else if !errors.isEmpty {
                         // A failed read says nothing about how many PRs there are.
                         EmptyState(symbol: "exclamationmark.arrow.triangle.2.circlepath", title: "Chưa đọc được PR",
-                                   message: errors.joined(separator: "\n"), tone: .warning) {
+                                   message: errors.joined(separator: "\n"), tone: .warning, art: .retry) {
                             Button("Thử lại") { Task { await model.fetchUnsuccessfulPRs() } }.disabled(model.prsLoading)
                         }
                         .padding(.top, 60)
                     } else {
                         EmptyState(symbol: "arrow.triangle.pull", title: "Chưa có PR nào",
-                                   message: "PR bạn tạo trong mục Git của app sẽ hiện ở đây. PR tạo từ trước không tự thêm vào.") {
+                                   message: "PR bạn tạo trong mục Git của app sẽ hiện ở đây. PR tạo từ trước không tự thêm vào.", art: .noPullRequests) {
                             Button("Mở Git", action: openGit)
                         }
                         .padding(.top, 60)
@@ -84,7 +84,7 @@ struct UnsuccessfulPRsView: View {
                                 detail(pr, wide: wide).id(pr.key)
                             } else {
                                 EmptyState(symbol: "line.3.horizontal.decrease.circle", title: "Không có PR phù hợp",
-                                           message: "Đổi bộ lọc hoặc từ khóa tìm kiếm.") {
+                                           message: "Đổi bộ lọc hoặc từ khóa tìm kiếm.", art: .noResults) {
                                     Button("Xóa bộ lọc") { search = ""; statusFilter = .all; selectedRepo = "" }
                                 }
                             }
@@ -348,58 +348,169 @@ struct DeploymentQueueView: View {
         }
     }
 
+    // MARK: Stages
+
+    /// Lines the queue itself wrote when Bitbucket took a step. The log is newest first.
+    private var accepted: [String] { model.queueLog.filter { $0.contains("Bitbucket đã nhận · ") } }
+
+    private var stages: [Stage] {
+        let count = model.queueItems.count
+        let running = model.queueState == .running
+        let failed = running && !model.queueProblem.isEmpty
+        let scan: Stage
+        switch model.queueState {
+        case .paused: scan = Stage(id: "scan", symbol: "magnifyingglass", title: "Quét PR", detail: "Đang tạm dừng", state: .blocked)
+        case .needsLogin: scan = Stage(id: "scan", symbol: "magnifyingglass", title: "Quét PR", detail: "Cần đăng nhập", state: .blocked)
+        case .waiting: scan = Stage(id: "scan", symbol: "magnifyingglass", title: "Quét PR", detail: "Đợi kết nối server", state: .idle)
+        case .running:
+            let last = model.queueLastScan.map { "Lúc \(clockTime($0, seconds: true))" }
+            scan = Stage(id: "scan", symbol: "magnifyingglass", title: "Quét PR",
+                         detail: model.queueBusy ? "Đang quét…" : failed ? "Lỗi, đang thử lại" : last ?? "Đang chờ lần đầu",
+                         state: model.queueBusy ? .active : failed ? .failed : last == nil ? .idle : .done)
+        }
+        return [
+            scan,
+            Stage(id: "wait", symbol: "tray.full", title: "Chờ tới lượt",
+                  detail: count == 0 ? "Không có nhánh chờ" : "\(count) nhánh",
+                  state: count == 0 ? .idle : running ? .done : .blocked),
+            Stage(id: "send", symbol: "paperplane", title: "Chạy bước kế",
+                  detail: count == 0 ? "Chưa có việc" : running ? "Tối đa 1 bước mỗi 30 giây" : "Đang giữ lại",
+                  state: count == 0 ? .idle : running && !failed ? .next : .blocked),
+            Stage(id: "done", symbol: "checkmark.seal", title: "Bitbucket nhận",
+                  detail: accepted.isEmpty ? "Chưa có trong phiên này" : "\(accepted.count) bước trong phiên này",
+                  state: accepted.isEmpty ? .idle : .done)
+        ]
+    }
+
+    // MARK: Page
+
     var body: some View {
-        PageBody {
-            SectionGroup("Tự chạy hàng đợi",
-                         detail: "Tự chạy tiếp bước đang dừng của PR giao cho bạn vào dev, qc, uat. PR cùng nhánh nguồn và commit dùng chung một lượt.",
-                         inset: true) {
-                FitLine(minLeading: 300) {
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        StateLabel(state.text, tone: state.tone)
-                        Text(detail).font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
-                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                        if !scope.isEmpty {
-                            Text(scope).font(GPType.meta).foregroundStyle(AppPalette.inkMuted).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    HStack(spacing: Space.m) {
-                        if model.queueBusy { ProgressView().controlSize(.small) }
-                        if model.queueState == .needsLogin {
-                            Button("Đăng nhập Bitbucket", action: signIn).buttonStyle(.primaryAction)
-                        }
-                        Button(model.queuePaused ? "Tiếp tục" : "Tạm dừng") { model.setQueuePaused(!model.queuePaused) }
-                            .buttonStyle(ActionButtonStyle(prominent: model.queuePaused))
-                    }
-                }
-                .padding(Space.l)
-            }
-            ShareColumns(shares: [45, 55], spacing: Space.xl, top: true) {
-                SectionGroup("Đang chờ (\(model.queueItems.count))") {
-                    Hairline()
-                    if model.queueItems.isEmpty {
-                        Label(emptyText, systemImage: "tray")
-                            .foregroundStyle(AppPalette.inkMuted).fixedSize(horizontal: false, vertical: true)
-                            .padding(.vertical, Space.l)
-                    }
-                    ForEach(Array(model.queueItems.enumerated()), id: \.element) { index, item in
-                        if index > 0 { RowDivider(inset: 36) }
-                        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                            Text("\(index + 1)").font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                                .foregroundStyle(index == 0 ? AppPalette.blue : AppPalette.inkMuted).frame(width: 24, alignment: .trailing)
-                            Text(item).font(GPType.row).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.vertical, Space.m)
-                    }
-                }
-                SectionGroup("Nhật ký phiên này") {
-                    Hairline()
-                    LogText(lines: model.queueLog, empty: "Chưa có hoạt động.").padding(.vertical, Space.m)
-                } trailing: {
-                    Button("Xóa nhật ký") { model.queueLog = [] }.disabled(model.queueLog.isEmpty)
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= 900
+            PageBody {
+                overview
+                let columns = wide ? AnyLayout(ShareColumns(shares: [56, 44], spacing: Space.xl, top: true))
+                    : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xl))
+                columns {
+                    waiting
+                    log
                 }
             }
         }
+    }
+
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            FitLine(minLeading: 300) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: Space.m) {
+                        Text("Tự chạy hàng đợi").font(GPType.inspector).accessibilityAddTraits(.isHeader)
+                        StateLabel(state.text, tone: state.tone, emphasis: true)
+                    }
+                    Text(detail).font(GPType.body).foregroundStyle(AppPalette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    if !scope.isEmpty {
+                        Text(scope).font(GPType.meta).foregroundStyle(AppPalette.inkMuted).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                HStack(spacing: Space.s) {
+                    if model.queueState == .needsLogin {
+                        Button("Đăng nhập Bitbucket", action: signIn).buttonStyle(.primaryAction)
+                    }
+                    Button { model.setQueuePaused(!model.queuePaused) } label: {
+                        Label(model.queuePaused ? "Tiếp tục" : "Tạm dừng", systemImage: model.queuePaused ? "play.fill" : "pause.fill")
+                    }
+                    .buttonStyle(ActionButtonStyle(prominent: model.queuePaused))
+                }
+            }
+            .padding(Space.page)
+            Hairline()
+            StageLine(stages: stages).padding(.vertical, Space.xl).padding(.horizontal, Space.s)
+        }
+        .insetSurface()
+    }
+
+    private var waiting: some View {
+        // An empty list says nothing until a scan has succeeded.
+        let known = model.queueState == .running && model.queueProblem.isEmpty && model.queueLastScan != nil
+        return SectionGroup("Đang chờ (\(model.queueItems.count))",
+                     detail: "PR cùng nhánh nguồn và commit dùng chung một lượt, vào dev, qc hoặc uat.", inset: true) {
+            if model.queueItems.isEmpty {
+                EmptyState(symbol: "tray", title: known ? "Hàng đợi trống" : "Chưa có dữ liệu hàng đợi",
+                           message: emptyText, tone: known ? .info : .neutral, art: .emptyQueue)
+            }
+            ForEach(Array(model.queueItems.enumerated()), id: \.element) { index, item in
+                if index > 0 { RowDivider(inset: 60) }
+                QueueItemRow(item: QueueItem(item), position: index + 1).entrance("queue", index: index)
+            }
+        }
+    }
+
+    private var log: some View {
+        SectionGroup("Nhật ký phiên này", detail: "Mới nhất ở trên cùng.", inset: true) {
+            if model.queueLog.isEmpty {
+                Text("Chưa có hoạt động.").foregroundStyle(AppPalette.inkMuted).padding(Space.l)
+            } else {
+                LogText(lines: model.queueLog, empty: "").padding(Space.l)
+            }
+        } trailing: {
+            Button("Xóa nhật ký") { model.queueLog = [] }.disabled(model.queueLog.isEmpty)
+        }
+    }
+}
+
+/// The parts of a queue label, "repo · nhánh · commit → đích · PR #n · build #n".
+/// A label of another shape is shown as it is.
+private struct QueueItem {
+    let label: String
+    var repository = ""
+    var branch = ""
+    var commit = ""
+    var target = ""
+    var references = ""
+
+    init(_ label: String) {
+        self.label = label
+        let sides = label.components(separatedBy: " → ")
+        guard sides.count == 2 else { return }
+        let left = sides[0].components(separatedBy: " · "), right = sides[1].components(separatedBy: " · ")
+        guard left.count == 3, right.count == 3 else { return }
+        (repository, branch, commit) = (left[0], left[1], left[2])
+        target = right[0]
+        references = right.dropFirst().joined(separator: " · ")
+    }
+}
+
+private struct QueueItemRow: View {
+    let item: QueueItem
+    let position: Int
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.m) {
+            Text("\(position)").font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(position == 1 ? AppPalette.onFill : AppPalette.inkMuted)
+                .frame(width: 28, height: 28)
+                .background(position == 1 ? AppPalette.accentFill : AppPalette.subtleFill, in: Circle())
+                .accessibilityLabel(position == 1 ? "Lượt kế tiếp" : "Lượt \(position)")
+            if item.target.isEmpty {
+                Text(item.label).font(GPType.row).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 28)
+                Spacer(minLength: 0)
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.branch).font(GPType.row).fixedSize(horizontal: false, vertical: true)
+                    Text("\(item.repository) · \(item.references)").foregroundStyle(AppPalette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(item.commit).font(GPType.mono).foregroundStyle(AppPalette.inkMuted)
+                }
+                .font(GPType.body).textSelection(.enabled)
+                Spacer(minLength: Space.s)
+                Image(systemName: "arrow.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(AppPalette.inkMuted)
+                    .frame(height: 22).accessibilityHidden(true)
+                EnvironmentBadge(identity: EnvironmentIdentity(item.target))
+            }
+        }
+        .padding(.horizontal, Space.l).padding(.vertical, Space.m)
     }
 }
 

@@ -10,10 +10,12 @@ extension AppView {
                 teamsStatusBar
                 Hairline()
                 ScrollView {
+                    integrationCards(wide: proxy.size.width >= 760)
+                        .frame(maxWidth: 1160).padding([.horizontal, .top], Space.page)
                     Group {
                         switch teamsSection {
-                        case .watch: teamsWatchSection.frame(maxWidth: 920, alignment: .leading)
-                        case .jira: jiraSection.frame(maxWidth: 920, alignment: .leading)
+                        case .watch: teamsWatchSection
+                        case .jira: jiraSection
                         case .history: teamsHistory(wide: wide)
                         }
                     }
@@ -40,10 +42,10 @@ extension AppView {
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             HStack(spacing: Space.m) {
-                if model.teamsBusy { ProgressView().controlSize(.small) }
-                Text(model.teamsStatus).font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
-                    .lineLimit(2).multilineTextAlignment(.trailing).textSelection(.enabled).help(model.teamsStatus)
-                    .frame(maxWidth: 420, alignment: .trailing)
+                if model.teamsBusy {
+                    ProgressView().controlSize(.small)
+                    Text("Đang quét…").font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
+                }
                 Button("Quét ngay") { model.pollTeamsPRs(force: true) }
                     .disabled(model.teamsBusy || !model.teamsConfig.enabled)
             }
@@ -51,6 +53,42 @@ extension AppView {
         .frame(maxWidth: 1160)
         .padding(.horizontal, Space.page).padding(.vertical, 10)
         .frame(maxWidth: .infinity)
+    }
+
+    // MARK: Integrations
+
+    /// Both cards read the saved settings and the last real result, never the form being edited.
+    private func integrationCards(wide: Bool) -> some View {
+        let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: Space.l)) : AnyLayout(VStackLayout(spacing: Space.l))
+        let teams = teamsConnection, jira = jiraConnection
+        let site = JiraIssueReference.normalizedBase(model.teamsConfig.jiraBaseURL)
+        let records = model.jiraSyncRecords.filter { $0.site == site }
+        let sent = model.teamsNotices.filter { $0.state == "sent" }.count
+        let unsure = model.teamsNotices.filter { ["sending", "uncertain"].contains($0.state) }.count
+        return layout {
+            IntegrationCard(symbol: "bubble.left.and.bubble.right.fill", name: "Microsoft Teams", purpose: "Báo PR đang mở vào nhánh đích",
+                            state: teams.text, tone: teams.tone, status: model.teamsStatus,
+                            figures: [("Đã gửi", sent), ("Chờ gửi", model.teamsNotices.filter { $0.state == "pending" }.count), ("Chưa rõ", unsure)],
+                            selected: teamsSection == .watch) { teamsSection = .watch }
+            IntegrationCard(symbol: "ticket.fill", name: "Jira", purpose: "Gắn PR và Fix Version vào task",
+                            state: jira.text, tone: jira.tone, status: model.jiraSyncStatus,
+                            figures: [("Đã đồng bộ", records.filter(\.complete).count), ("Chưa xong", records.filter { !$0.complete }.count)],
+                            selected: teamsSection == .jira) { teamsSection = .jira }
+        }
+    }
+
+    private var teamsConnection: (text: String, tone: Tone) {
+        let config = model.teamsConfig
+        if config.bearer.isEmpty { return ("Chưa thiết lập", .neutral) }
+        return config.enabled ? ("Đang theo dõi", .success) : ("Đang tắt", .neutral)
+    }
+
+    private var jiraConnection: (text: String, tone: Tone) {
+        let config = model.teamsConfig
+        if config.jiraBaseURL.isEmpty { return ("Chưa thiết lập", .neutral) }
+        if !config.syncJira { return ("Không đồng bộ", .neutral) }
+        // Syncing happens inside the Teams scan, so it stands still while that is off.
+        return config.enabled ? ("Đang đồng bộ", .success) : ("Chờ bật theo dõi", .warning)
     }
 
     private var teamsFooter: some View {
@@ -223,11 +261,11 @@ extension AppView {
     private var jiraRecordsSection: some View {
         let site = JiraIssueReference.normalizedBase(model.teamsConfig.jiraBaseURL)
         let records = Array(model.jiraSyncRecords.filter { $0.site == site }.prefix(100))
-        return SectionGroup("Đồng bộ Jira", detail: model.jiraSyncStatus) {
-            Hairline()
-            if records.isEmpty { historyNote("Chưa có PR nào được đồng bộ.") }
+        return SectionGroup("Đồng bộ Jira", inset: true) {
+            if records.isEmpty { EmptyState(symbol: "ticket", title: "Chưa có PR nào được đồng bộ",
+                           message: "PR gắn mã task Jira sẽ hiện ở đây sau lần quét có đồng bộ.") }
             ForEach(records) { record in
-                if record.id != records.first?.id { RowDivider(inset: 32) }
+                if record.id != records.first?.id { RowDivider(inset: 48) }
                 historyRow("\(record.repository) #\(record.number) → \(record.ticket)", record.detail, done: record.complete) { EmptyView() }
             }
         }
@@ -237,11 +275,12 @@ extension AppView {
     private var teamsNoticesSection: some View {
         let notices = Array(model.teamsNotices.prefix(50))
         return SectionGroup("Thông báo đã gửi",
-                            detail: "Nếu mất mạng hoặc đóng app giữa lúc gửi, trạng thái là chưa xác định và app không tự gửi lại. Hãy kiểm tra chat Teams trước.") {
-            Hairline()
-            if notices.isEmpty { historyNote("Chưa gửi thông báo nào.") }
+                            detail: "Nếu mất mạng hoặc đóng app giữa lúc gửi, trạng thái là chưa xác định và app không tự gửi lại. Hãy kiểm tra chat Teams trước.",
+                            inset: true) {
+            if notices.isEmpty { EmptyState(symbol: "paperplane", title: "Chưa gửi thông báo nào",
+                           message: "Mỗi PR đang mở vào nhánh đích được báo một lần, kết quả ghi lại ở đây.") }
             ForEach(notices) { notice in
-                if notice.id != notices.first?.id { RowDivider(inset: 32) }
+                if notice.id != notices.first?.id { RowDivider(inset: 48) }
                 historyRow("\(notice.repository) #\(notice.number): \(notice.title)",
                            "\(formatNoticeDate(notice.observedAt)) · \(notice.detail)", done: notice.state == "sent") {
                     if let url = URL(string: "https://bitbucket.org/\(notice.repository)/pull-requests/\(notice.number)") {
@@ -254,10 +293,6 @@ extension AppView {
 
     private func formatNoticeDate(_ date: Date) -> String {
         date.formatted(Date.FormatStyle(date: .numeric, time: .shortened, locale: Locale(identifier: "vi_VN")))
-    }
-
-    private func historyNote(_ text: String) -> some View {
-        Text(text).font(GPType.body).foregroundStyle(AppPalette.inkMuted).frame(minHeight: 56)
     }
 
     private func historyRow<Trailing: View>(_ title: String, _ detail: String, done: Bool,
@@ -274,6 +309,59 @@ extension AppView {
             Spacer(minLength: Space.s)
             trailing()
         }
-        .padding(.vertical, 10)
+        .padding(.horizontal, Space.l).padding(.vertical, 10)
+    }
+}
+
+/// One outside service: what it does here, where it stands and what came of it.
+private struct IntegrationCard: View {
+    let symbol: String
+    let name: String
+    let purpose: String
+    let state: String
+    let tone: Tone
+    let status: String
+    let figures: [(label: String, value: Int)]
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: Space.m) {
+                HStack(alignment: .top, spacing: Space.m) {
+                    IconTile(symbol: symbol, tone: tone == .neutral ? .neutral : .info, size: 40)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).font(GPType.section)
+                        Text(purpose).font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
+                    }
+                    Spacer(minLength: Space.s)
+                    StateLabel(state, tone: tone, symbol: tone == .neutral ? "circle.dashed" : nil)
+                }
+                HStack(spacing: Space.xl) {
+                    ForEach(figures, id: \.label) { figure in
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("\(figure.value)").font(GPType.title).monospacedDigit().contentTransition(.numericText())
+                            Text(figure.label).font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
+                        }
+                    }
+                }
+                Hairline()
+                Text(status).font(GPType.meta).foregroundStyle(AppPalette.inkMuted).multilineTextAlignment(.leading)
+                    .lineLimit(3, reservesSpace: false).frame(maxWidth: .infinity, alignment: .leading).help(status)
+            }
+            .foregroundStyle(AppPalette.ink)
+            .padding(Space.l)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .liftingCard(hovering)
+        }
+        .buttonStyle(CardButtonStyle())
+        .onHover { hovering = $0 }
+        .overlay {
+            RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                .strokeBorder(AppPalette.blue, lineWidth: 1.5).opacity(selected ? 1 : 0).allowsHitTesting(false)
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint("Mở phần thiết lập")
     }
 }

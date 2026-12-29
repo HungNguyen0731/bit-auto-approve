@@ -85,7 +85,8 @@ extension AppView {
         } else {
             VStack {
                 EmptyState(symbol: "clock", title: "Không có lượt chạy",
-                           message: "Chọn Worker hoặc trạng thái khác, hoặc chạy một job.") {
+                           message: "Chọn Worker hoặc trạng thái khác, hoặc chạy một job.",
+                           art: runFilter == "Tất cả" ? .worker : .noResults) {
                     HStack {
                         if runFilter != "Tất cả" { Button("Xóa bộ lọc") { runFilter = "Tất cả" } }
                         Button("Mở Tự động duyệt") { open(.jobs) }
@@ -208,30 +209,16 @@ extension AppView {
                         Button("Hủy lượt treo…", role: .destructive) { runToCancel = run }.disabled(model.busy)
                     }
                 }
-                SectionGroup("Pull request") {
+                SectionGroup("Pull request (\(details.count))", inset: true) {
                     if details.isEmpty {
-                        Text("Không có log PR trong lượt này.").foregroundStyle(AppPalette.inkMuted)
+                        Text("Không có log PR trong lượt này.").foregroundStyle(AppPalette.inkMuted).padding(Space.l)
                     }
                     ForEach(details) { item in
-                        if item.id != details.first?.id { Hairline() }
-                        VStack(alignment: .leading, spacing: Space.xxs) {
-                            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                                Text(item.prTitle ?? item.repository ?? "Worker").font(GPType.control)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: Space.s)
-                                Text(logLabel(item.status, repository: item.repository)).font(GPType.meta)
-                                    .foregroundStyle(AppPalette.inkMuted).fixedSize()
-                            }
-                            if item.prTitle != nil, let repository = item.repository {
-                                Text(repository).foregroundStyle(AppPalette.inkMuted)
-                            }
-                            if let reason = item.failureReason {
-                                Text(reason).foregroundStyle(AppPalette.inkMuted).textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .padding(.vertical, 10)
+                        if item.id != details.first?.id { RowDivider(inset: 48) }
+                        logRow(item)
                     }
+                } trailing: {
+                    if !details.isEmpty { CopyButton(title: "Sao chép log") { logText(run, details) } }
                 }
             }
             .font(GPType.body)
@@ -241,20 +228,61 @@ extension AppView {
         }
     }
 
-    private func logLabel(_ status: String, repository: String?) -> String {
-        switch status {
-        case "DRY_RUN": return "Dry Run, chưa approve"
-        case "SCANNING_REPO": return (repository ?? "").contains("/") ? "Đang quét repo" : "Đang lấy PR"
-        case "APPROVED": return "Đã duyệt"
-        case "MERGED": return "Đã merge"
-        case "SKIPPED": return "Bỏ qua"
-        case "ALREADY_APPROVED": return "Đã duyệt từ trước"
-        case "FAILED": return "Lỗi"
-        case "PAUSED_VPN": return "Tạm dừng vì VPN"
-        case "RESUMED": return "Đã chạy tiếp"
-        case "MATCHING_PR": return "Đang so rule"
-        case "CHECKING_CI": return "Đang kiểm tra CI"
-        default: return status
+    private func logRow(_ item: ExecutionLog) -> some View {
+        let state = logState(item)
+        return HStack(alignment: .top, spacing: Space.m) {
+            ToneTile(symbol: state.symbol, tone: state.tone)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                    Text(item.prTitle ?? item.repository ?? "Worker").font(GPType.control).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: Space.s)
+                    Text(parsedDate(item.timestamp).map { clockTime($0, seconds: true) } ?? "").font(GPType.meta).monospacedDigit()
+                        .foregroundStyle(AppPalette.inkMuted).fixedSize()
+                }
+                Text([state.text, item.prTitle == nil ? nil : item.repository].compactMap(\.self).joined(separator: " · "))
+                    .foregroundStyle(state.tone == .danger ? state.tone.color : AppPalette.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let reason = item.failureReason, !reason.isEmpty {
+                    Text(reason).font(item.status == "FAILED" ? GPType.mono : GPType.body)
+                        .foregroundStyle(item.status == "FAILED" ? AppPalette.ink : AppPalette.inkMuted)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .padding(item.status == "FAILED" ? Space.s : 0)
+                        .frame(maxWidth: item.status == "FAILED" ? .infinity : nil, alignment: .leading)
+                        .background(item.status == "FAILED" ? AppPalette.errorWash : .clear,
+                                    in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                }
+            }
+        }
+        .padding(.horizontal, Space.l).padding(.vertical, Space.m)
+    }
+
+    /// Plain text of one run, for a chat or a ticket.
+    private func logText(_ run: WorkerRun, _ details: [ExecutionLog]) -> String {
+        var lines = ["\(run.jobName) · \(runLabel(run.status))\(run.dryRun == true ? " · Dry Run" : "") · \(displayDate(run.createdAt))",
+                     "Lượt chạy: \(run.executionId)", fullSummary(run)]
+        if let reason = run.result?.failureReason, !reason.isEmpty { lines.append("Lỗi: \(reason)") }
+        lines += details.map { item in
+            [displayDate(item.timestamp), logState(item).text, item.repository, item.prTitle, item.failureReason]
+                .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func logState(_ item: ExecutionLog) -> (text: String, tone: Tone, symbol: String) {
+        switch item.status {
+        case "DRY_RUN": return ("Dry Run, chưa approve", .warning, "eye")
+        case "STARTED": return ("Bắt đầu", .info, "play.circle.fill")
+        case "SCANNING_REPO": return ((item.repository ?? "").contains("/") ? "Đang quét repo" : "Đang lấy PR", .info, "magnifyingglass")
+        case "APPROVED": return ("Đã duyệt", .success, "checkmark.seal.fill")
+        case "MERGED": return ("Đã merge", .success, "arrow.triangle.merge")
+        case "SKIPPED": return ("Bỏ qua", .neutral, "forward.fill")
+        case "ALREADY_APPROVED": return ("Đã duyệt từ trước", .neutral, "checkmark.circle")
+        case "FAILED": return ("Lỗi", .danger, "xmark.circle.fill")
+        case "PAUSED_VPN": return ("Tạm dừng vì VPN", .warning, "pause.circle.fill")
+        case "RESUMED": return ("Đã chạy tiếp", .info, "play.circle.fill")
+        case "MATCHING_PR": return ("Đang so rule", .info, "line.3.horizontal.decrease.circle")
+        case "CHECKING_CI": return ("Đang kiểm tra CI", .info, "arrow.triangle.2.circlepath")
+        default: return (item.status, .neutral, "circle")
         }
     }
 }

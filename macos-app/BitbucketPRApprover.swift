@@ -1266,13 +1266,13 @@ struct GitManagerView: View {
             }
             if model.repositories.isEmpty {
                 EmptyState(symbol: "folder.badge.plus", title: "Chưa có kho mã",
-                           message: "Chọn một thư mục để tìm cả kho lồng nhau, hoặc chọn nhiều thư mục để thêm từng kho.") {
+                           message: "Chọn một thư mục để tìm cả kho lồng nhau, hoặc chọn nhiều thư mục để thêm từng kho.", art: .repository) {
                     chooseFolderButton
                 }
                 .padding(.top, 72)
                 Spacer(minLength: 0)
             } else if filtered.isEmpty {
-                EmptyState(symbol: "magnifyingglass", title: "Không có kho nào khớp “\(search)”", message: "Thử tên khác hoặc xóa bộ lọc.") {
+                EmptyState(symbol: "magnifyingglass", title: "Không có kho nào khớp “\(search)”", message: "Thử tên khác hoặc xóa bộ lọc.", art: .noResults) {
                     Button("Xóa bộ lọc") { search = "" }
                 }
                 .padding(.top, 72)
@@ -3746,16 +3746,14 @@ struct GitManagerView: View {
             .padding(.vertical, 8)
 
             if model.snapshot == nil {
-                Spacer()
-                VStack(spacing: 8) {
-                    Image(systemName: "folder.badge.questionmark")
-                        .font(.system(size: 32))
-                        .foregroundStyle(AppPalette.inkMuted)
-                    Text(model.busy ? "Đang mở kho mã…" : "Chọn một kho mã để xem")
-                        .font(GPType.body)
-                        .foregroundStyle(AppPalette.inkMuted)
+                Spacer(minLength: 0)
+                if model.busy {
+                    ProgressView("Đang mở kho mã…").controlSize(.small).foregroundStyle(AppPalette.inkMuted)
+                } else {
+                    EmptyState(symbol: "folder", title: "Chọn một kho mã để xem",
+                               message: "Thay đổi, lịch sử commit và nhánh của kho mã sẽ hiện ở đây.", art: .repository)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             } else if mode == 0 {
                 workingCopy
             } else {
@@ -4499,10 +4497,6 @@ struct WorkerBundleManifest: Decodable {
     let sizeBytes: Int
 }
 struct CancelledExecution: Decodable { let executionId: String; let status: String }
-enum AppUpdateStep: Int, CaseIterable {
-    case download, verify, install, relaunch
-    var title: String { ["Tải", "Xác minh", "Cài", "Mở lại"][rawValue] }
-}
 /// Four lines written by update-app.sh: ok|failed, version, target, reason.
 struct AppUpdateResult {
     let succeeded: Bool, version: String, target: String, reason: String
@@ -4886,11 +4880,7 @@ enum VpnConnectionStatus: String {
     @Published var selectedWorkerId = ""
     @Published var historyError = ""
     @Published var historyLoading = false
-    @Published var availableUpdate: UpdateManifest?
-    @Published var updateBusy = false
-    @Published var updateMessage = ""
-    @Published private(set) var updateStep: AppUpdateStep?
-    @Published private(set) var updateChecking = false
+    private(set) lazy var updates = UpdateCenter(session: session, current: Self.version) { [weak self] in self?.origin }
     @Published var pipelineConfig = PipelineConfig()
     @Published var teamsConfig = TeamsNotificationConfig()
     @Published var teamsStatus = "Chưa bật thông báo Teams"
@@ -5131,141 +5121,25 @@ enum VpnConnectionStatus: String {
 
     static let installLocation = URL(fileURLWithPath: "/Applications/GitPulse.app", isDirectory: true)
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0" }
-    private static let updateResultFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    static let updateResultFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("GitPulse/update-result.txt")
 
     /// Tells how the update that restarted the app ended.
     func reportFinishedUpdate() {
         guard let text = try? String(contentsOf: Self.updateResultFile, encoding: .utf8) else { return }
         try? FileManager.default.removeItem(at: Self.updateResultFile)
-        guard let result = AppUpdateResult(text) else { return }
-        if result.succeeded {
-            message = "Đã cập nhật lên \(result.version) · \(result.target)"
-        } else {
-            message = "Chưa cài được bản \(result.version), app vẫn là bản cũ. \(result.reason)"
-            messageIsError = true
-        }
+        guard let result = AppUpdateResult(text), let note = updates.finish(result) else { return }
+        message = note
+        messageIsError = !result.succeeded
     }
 
-    /// `manual` also reports "nothing new" and failures; the background check stays silent.
-    func checkForUpdate(manual: Bool = false) async {
-        guard !updateChecking else { return }
-        updateChecking = true
-        defer { updateChecking = false }
-        if manual { updateMessage = "" }
-        do {
-            let found = try await fetchUpdate()
-            if let found { availableUpdate = found }
-            else if manual { updateMessage = "Bạn đang dùng bản mới nhất (\(Self.version))." }
-        } catch {
-            if manual { updateMessage = "Chưa kiểm tra được bản mới. " + Self.describe(error) }
-        }
-    }
-
-    private func fetchUpdate() async throws -> UpdateManifest? {
-        guard !updateBusy, let base = origin,
-              let url = URL(string: "/api/mac-app/latest", relativeTo: base)?.absoluteURL else { return nil }
-        let (data, response) = try await session.data(from: url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 4096,
-              let envelope = try? JSONDecoder().decode(Envelope<UpdateManifest>.self, from: data),
-                  envelope.success, let manifest = envelope.data,
-                  manifest.version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil,
-                                    (manifest.downloadUrl == "/downloads/Bitbucket-PR-Approver-\(manifest.version)-macOS.zip" ||
-                   manifest.downloadUrl == "/downloads/GitPulse-\(manifest.version)-macOS.zip"),
-                  manifest.sha256.range(of: #"^[a-fA-F0-9]{64}$"#, options: .regularExpression) != nil,
-                  (100_000...100_000_000).contains(manifest.sizeBytes) else { throw updateError("Server trả thông tin bản mới không hợp lệ.") }
-        return manifest.version.compare(Self.version, options: .numeric) == .orderedDescending ? manifest : nil
-    }
-
-    /// Always installs the one copy in /Applications, wherever this copy was opened from.
-    func installUpdate() async {
-        guard !updateBusy, let manifest = availableUpdate, let base = origin,
-              let url = URL(string: manifest.downloadUrl, relativeTo: base)?.absoluteURL,
-              url.originString == base.originString else { return }
-        updateBusy = true
-        updateMessage = ""
-        updateStep = .download
-        do {
-            let target = Self.installLocation
-            guard let bundledHelper = Bundle.main.url(forResource: "update-app", withExtension: "sh") else {
-                throw updateError("Bản app hiện tại thiếu trình cập nhật. Hãy tải bản mới từ website.")
-            }
-            let ownPID = ProcessInfo.processInfo.processIdentifier
-            if NSRunningApplication.runningApplications(withBundleIdentifier: "com.hungnv.bitbucket-pr-approver.mac")
-                .contains(where: { $0.processIdentifier != ownPID && $0.bundleURL?.path == target.path }) {
-                throw updateError("Một cửa sổ GitPulse khác đang chạy từ \(target.path). Thoát nó rồi thử lại.")
-            }
-            let stage = FileManager.default.temporaryDirectory.appendingPathComponent("bitbucket-pr-update-\(UUID().uuidString)", isDirectory: true)
-            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false,
-                                                    attributes: [.posixPermissions: 0o700])
-            let helper = stage.appendingPathComponent("update-app.sh")
-            try FileManager.default.copyItem(at: bundledHelper, to: helper)
-            // Before downloading: a folder we cannot write to must not cost a download.
-            do { try await runTool("/bin/zsh", [helper.path, "--preflight", target.path]) }
-            catch { throw updateError("Không ghi được vào \(target.path). App vẫn là bản cũ. \(error.localizedDescription)") }
-
-            let (downloaded, response) = try await session.download(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw updateError("Tải bản cập nhật thất bại. Thử lại sau ít phút.") }
-            let archive = stage.appendingPathComponent("update.zip")
-            try FileManager.default.moveItem(at: downloaded, to: archive)
-
-            updateStep = .verify
-            let intact = try await Task.detached {
-                let bytes = try Data(contentsOf: archive)
-                return bytes.count == manifest.sizeBytes &&
-                    SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == manifest.sha256.lowercased()
-            }.value
-            guard intact else { throw updateError("File tải về không khớp SHA-256. Không cài đặt.") }
-            let unpacked = stage.appendingPathComponent("unpacked", isDirectory: true)
-            try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: false)
-            try await runTool("/usr/bin/ditto", ["-xk", archive.path, unpacked.path])
-            let candidatePulse = unpacked.appendingPathComponent("GitPulse.app", isDirectory: true)
-            let candidateLegacy = unpacked.appendingPathComponent("Bitbucket PR Approver.app", isDirectory: true)
-            let candidate = FileManager.default.fileExists(atPath: candidatePulse.path) ? candidatePulse : candidateLegacy
-            guard let bundle = Bundle(url: candidate),
-                  bundle.bundleIdentifier == "com.hungnv.bitbucket-pr-approver.mac",
-                  bundle.infoDictionary?["CFBundleShortVersionString"] as? String == manifest.version else {
-                throw updateError("Ứng dụng trong bản tải về không hợp lệ.")
-            }
-            try await runTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate.path])
-
-            updateStep = .install
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            process.arguments = [helper.path, candidate.path, target.path, String(ownPID), manifest.version,
-                                 Bundle.main.bundleURL.path, Self.updateResultFile.path]
-            try process.run()
-            updateStep = .relaunch
-            try? await Task.sleep(for: .milliseconds(600))
-            // The helper cannot replace the bundle until this process exits. SwiftUI can keep
-            // a sheet alive after terminate(_:) returns, so exit after the verified helper starts.
-            Darwin.exit(EXIT_SUCCESS)
-        } catch {
-            updateMessage = Self.describe(error)
-            updateStep = nil
-            updateBusy = false
-        }
-    }
-
-    private func updateError(_ message: String) -> NSError {
-        NSError(domain: "App Update", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
-    }
-
-    private func runTool(_ path: String, _ arguments: [String]) async throws {
-        let (status, detail) = try await Task.detached {
-            let process = Process()
-            let errors = Pipe()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            process.standardError = errors
-            try process.run()
-            let details = errors.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return (process.terminationStatus, String(decoding: details, as: UTF8.self))
-        }.value
-        guard status == 0 else {
-            throw updateError(detail.isEmpty ? "Không xác minh được bản cập nhật." : detail.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
+    /// Work of this app that a restart would cut short. Worker runs are separate and keep going.
+    var restartRisks: [String] {
+        var risks: [String] = []
+        if queueBusy { risks.append("Hàng đợi triển khai đang chạy một bước") }
+        if pipelineBusy { risks.append("Đang gửi lệnh tới Bitbucket Pipelines") }
+        if teamsBusy { risks.append("Đang gửi thông báo Teams") }
+        return risks
     }
 
     private func localWorkerConfiguration() -> (url: URL, keychainAccount: String) {
@@ -7913,10 +7787,18 @@ struct BitbucketLoginSheet: View {
         return BitbucketSession.savesItself(user: ready.identity.uuid, owner: AppModel.sessionOwner(of: destination), fresh: login.fresh)
     }
 
+    private var changeUserButton: some View {
+        Button("Đổi người dùng") { saveProblem = ""; Task { await login.startOver() } }
+            .help("Xóa đăng nhập đang nhớ trong cửa sổ này rồi đăng nhập lại từ đầu")
+    }
+
     var body: some View {
         let problem = saveProblem.isEmpty ? login.problem : saveProblem
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: Space.m) {
+                IconTile(symbol: login.ready == nil ? "person.badge.key" : "person.crop.circle.badge.checkmark",
+                         tone: login.ready == nil ? .info : .success, size: 40)
+                    .contentTransition(.symbolEffect(.replace))
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Đăng nhập Bitbucket").font(GPType.inspector).accessibilityAddTraits(.isHeader)
                     Label(login.status, systemImage: login.ready == nil ? "person.crop.circle.badge.questionmark" : "checkmark.seal.fill")
@@ -7932,12 +7814,17 @@ struct BitbucketLoginSheet: View {
                 Spacer()
                 if login.checking { ProgressView().controlSize(.small) }
                 if login.popupOpen { Button("Đóng cửa sổ phụ") { login.closePopup() } }
-                Button("Dán cURL / Cookie") { saveProblem = ""; Task { await login.paste() } }
-                    .help("DevTools → Network → chuột phải request có !api → Copy as cURL (bash)")
-                Button("Kiểm tra lại") { Task { await login.check(force: true) } }
-                    .disabled(login.checking || login.ready != nil)
-                Button("Đổi người dùng") { saveProblem = ""; Task { await login.startOver() } }
-                    .help("Xóa đăng nhập đang nhớ trong cửa sổ này rồi đăng nhập lại từ đầu")
+                if login.ready == nil {
+                    Button("Kiểm tra lại") { Task { await login.check(force: true) } }.disabled(login.checking)
+                } else {
+                    changeUserButton
+                }
+                Menu {
+                    Button("Dán cURL / Cookie") { saveProblem = ""; Task { await login.paste() } }
+                        .help("DevTools → Network → chuột phải request có !api → Copy as cURL (bash)")
+                    if login.ready == nil { changeUserButton }
+                } label: { MenuLabel("Cách khác") }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             }
             .disabled(saving)
             .padding(.horizontal, 20).padding(.vertical, 12)

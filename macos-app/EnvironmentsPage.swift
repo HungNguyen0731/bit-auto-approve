@@ -5,7 +5,7 @@ private struct ServerEnvironment: Identifiable {
     let id: String
     let purpose: String
     var name: String { id.uppercased() }
-    var symbol: String { ["dev": "hammer", "qc": "checklist", "uat": "person.crop.circle.badge.checkmark"][id] ?? "play.rectangle" }
+    var identity: EnvironmentIdentity { EnvironmentIdentity(id) }
     var cluster: String { "msm-digifact-\(id)-ecs-cluster" }
 
     static let all = [
@@ -21,8 +21,10 @@ extension AppView {
         GeometryReader { proxy in
             let wide = proxy.size.width >= wideDetail
             PageBody(spacing: Space.xl) {
-                pipelineAccountSection
-                environmentTable
+                // What is missing comes first; once signed in, the servers do.
+                if !model.hasValidPipelineAuth() { pipelineAccountSection }
+                environmentCards
+                if model.hasValidPipelineAuth() { pipelineAccountSection }
                 let columns = wide ? AnyLayout(ShareColumns(shares: [58, 42], spacing: Space.xl, top: true))
                     : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xl))
                 columns {
@@ -35,15 +37,14 @@ extension AppView {
     }
 
     private var pipelineHistory: some View {
-        SectionGroup("Lịch sử trên máy này") {
-            Hairline()
+        SectionGroup("Lịch sử trên máy này", inset: true) {
             if model.pipelineLogs.isEmpty {
                 emptyLine("clock", "Khi bạn bật, tắt hoặc restart, kết quả và link pipeline sẽ hiện ở đây.")
             }
             LazyVStack(spacing: 0) {
                 ForEach(model.pipelineLogs) { log in
-                    if log.id != model.pipelineLogs.first?.id { RowDivider(inset: 32) }
-                    pipelineLogRow(log)
+                    if log.id != model.pipelineLogs.first?.id { RowDivider(inset: 48) }
+                    pipelineLogRow(log).padding(.horizontal, Space.l)
                 }
             }
         } trailing: {
@@ -54,12 +55,11 @@ extension AppView {
     }
 
     private var pipelineConsole: some View {
-        SectionGroup("Nhật ký thực thi") {
-            Hairline()
+        SectionGroup("Nhật ký thực thi", inset: true) {
             if model.pipelineConsoleLogs.isEmpty {
                 emptyLine("terminal", "Chưa gửi lệnh nào.")
             } else {
-                LogText(lines: model.pipelineConsoleLogs, empty: "").padding(.vertical, Space.m)
+                LogText(lines: model.pipelineConsoleLogs, empty: "").padding(Space.l)
             }
         } trailing: {
             if !model.pipelineConsoleLogs.isEmpty {
@@ -73,7 +73,7 @@ extension AppView {
             ToneTile(symbol: symbol, tone: .neutral)
             Text(text).font(GPType.body).foregroundStyle(AppPalette.inkMuted).fixedSize(horizontal: false, vertical: true)
         }
-        .frame(minHeight: 56)
+        .padding(Space.l)
     }
 
     // MARK: Account
@@ -173,49 +173,57 @@ extension AppView {
 
     // MARK: Environments
 
-    private static let scopeWidth: CGFloat = 140
-    private static let actionsWidth: CGFloat = 276
-
-    private var environmentTable: some View {
-        SectionGroup("Môi trường", detail: "Phạm vi chỉ áp dụng cho Bật và Tắt.") {
+    private var environmentCards: some View {
+        SectionGroup("Môi trường", detail: "Phạm vi chỉ áp dụng cho Bật và Tắt. Restart có danh sách dịch vụ riêng.") {
             pipelineFeedback
-            HStack(spacing: Space.l) {
-                Text("Server").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Phạm vi").frame(width: Self.scopeWidth, alignment: .leading)
-                Text("Điều khiển").frame(width: Self.actionsWidth, alignment: .leading)
-            }
-            .font(GPType.meta).foregroundStyle(AppPalette.inkMuted).padding(.vertical, 6)
-            .accessibilityHidden(true)
-            Hairline()
-            ForEach(Array(ServerEnvironment.all.enumerated()), id: \.element.id) { index, environment in
-                if index > 0 { RowDivider(inset: 44) }
-                environmentRow(environment).entrance("environments", index: index)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.l, alignment: .top), count: 2),
+                      spacing: Space.l) {
+                ForEach(Array(ServerEnvironment.all.enumerated()), id: \.element.id) { index, environment in
+                    environmentCard(environment).entrance("environments", index: index)
+                }
             }
         }
     }
 
-    private func environmentRow(_ environment: ServerEnvironment) -> some View {
+    private func environmentCard(_ environment: ServerEnvironment) -> some View {
         let env = environment.id
         let scope = selectedEnvScopes[env] ?? "All"
-        return HStack(spacing: Space.l) {
-            HStack(spacing: Space.m) {
-                IconTile(symbol: environment.symbol)
+        let last = model.pipelineLogs.first { $0.env.lowercased() == env }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: Space.m) {
+                EnvironmentTile(identity: environment.identity, size: 40)
                 VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text(environment.name).font(.system(size: 14, weight: .semibold))
+                    Text(environment.name).font(GPType.inspector).accessibilityAddTraits(.isHeader)
                     Text(environment.purpose).font(GPType.body).foregroundStyle(AppPalette.inkMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                Spacer(minLength: Space.s)
+                ChoiceMenu(label: "Phạm vi \(environment.name)", value: scope == "All" ? "Tất cả" : scope,
+                           selection: Binding(get: { scope }, set: { selectedEnvScopes[env] = $0 })) {
+                    Text("Tất cả").tag("All")
+                    Text("Database").tag("Database")
+                }
+                .fixedSize()
+                .help("Phạm vi: tất cả dịch vụ hoặc chỉ Database")
+            }
+            .padding(Space.l)
+            .help(environment.cluster)
+            // The app only knows what it sent, so this is the last command, not the server's state.
+            HStack(spacing: Space.s) {
+                if let last {
+                    let tone = pipelineLogTone(last)
+                    ToneTile(symbol: last.status == "PENDING" ? "clock" : tone.symbol, tone: tone, size: 16)
+                    Text("Lệnh gần nhất: \(pipelineActionName(last.action)) · \(relativeDate(last.timestamp))").lineLimit(1)
+                        .help("\(last.message) · \(displayDate(last.timestamp))")
+                } else {
+                    ToneTile(symbol: "clock", tone: .neutral, size: 16)
+                    Text("Chưa gửi lệnh nào từ máy này")
+                }
                 Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .help(environment.cluster)
-            ChoiceMenu(label: "Phạm vi \(environment.name)", value: scope == "All" ? "Tất cả" : scope, selection: Binding(get: { scope }, set: { selectedEnvScopes[env] = $0 })) {
-                Text("Tất cả").tag("All")
-                Text("Database").tag("Database")
-            }
-            .fixedSize().frame(width: Self.scopeWidth, alignment: .leading)
-            .help("Phạm vi: tất cả dịch vụ hoặc chỉ Database")
+            .font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
+            .padding(.horizontal, Space.l).padding(.bottom, Space.m)
+            Hairline()
             HStack(spacing: Space.s) {
                 Button { authorized { Task { await model.triggerEnvironmentPipeline(env: env, action: "start", services: scope) } } }
                     label: { Label("Bật", systemImage: "play.fill") }
@@ -231,11 +239,18 @@ extension AppView {
                 } label: { Label("Tắt…", systemImage: "stop.fill") }
                     .accessibilityLabel("Tắt server \(environment.name)")
             }
-            .frame(width: Self.actionsWidth)
+            .disabled(model.pipelineBusy)
+            .padding(.horizontal, Space.l).padding(.vertical, Space.m)
         }
-        .disabled(model.pipelineBusy)
-        .padding(.vertical, Space.m)
-        .frame(minHeight: 60)
+        .insetSurface()
+    }
+
+    private func pipelineActionName(_ action: String) -> String {
+        ["start": "Bật", "stop": "Tắt", "restart-all": "Restart tất cả", "restart-service": "Restart"][action] ?? action
+    }
+
+    private func pipelineLogTone(_ log: PipelineTriggerLog) -> Tone {
+        log.status == "SUCCESS" ? .success : log.status == "FAILED" ? .danger : .warning
     }
 
     private func restartMenu(_ environment: ServerEnvironment) -> some View {
@@ -270,8 +285,8 @@ extension AppView {
     }
 
     private func pipelineLogRow(_ log: PipelineTriggerLog) -> some View {
-        let action = ["start": "Bật", "stop": "Tắt", "restart-all": "Restart tất cả", "restart-service": "Restart"][log.action] ?? log.action
-        let tone: Tone = log.status == "SUCCESS" ? .success : log.status == "FAILED" ? .danger : .warning
+        let action = pipelineActionName(log.action)
+        let tone = pipelineLogTone(log)
         return ActivityRow(symbol: log.status == "PENDING" ? "clock" : tone.symbol, tone: tone,
                            title: "\(log.env.uppercased()) · \(action) · \(log.services)\(log.buildNumber.map { " · #\($0)" } ?? "")",
                            metadata: log.message) {
