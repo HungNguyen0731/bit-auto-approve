@@ -90,10 +90,19 @@ extension AppView {
                 statButton(.runs, "Chạy thành công", done.isEmpty ? "–" : "\(rate)", done.isEmpty ? "" : "%",
                            "\(succeeded) trên \(done.count) lượt")
                 statButton(.queue, "Hàng đợi", "\(model.queueItems.count)", "nhánh",
-                           model.queueActive ? "Đang quét mỗi 30 giây" : "Đang tắt")
+                           queueNote)
             }
         }
         .padding(Space.s)
+    }
+
+    private var queueNote: String {
+        switch model.queueState {
+        case .running: return model.queueProblem.isEmpty ? "Đang tự chạy" : "Đang thử lại"
+        case .paused: return "Đang tạm dừng"
+        case .needsLogin: return "Cần đăng nhập Bitbucket"
+        case .waiting: return "Đợi kết nối server"
+        }
     }
 
     private func statButton(_ target: AppPage, _ label: String, _ value: String, _ unit: String, _ note: String) -> some View {
@@ -129,6 +138,12 @@ extension AppView {
         if !prError.isEmpty, model.vpnStatus != .disconnected {
             items.append(Attention(id: "pr-error", symbol: "arrow.triangle.pull", tone: .warning, title: "Chưa đọc được PR từ Bitbucket",
                                    detail: prError, button: "Đăng nhập lại Bitbucket") {
+                loginRequest = BitbucketLoginRequest(forPipeline: true)
+            })
+        }
+        if model.queueState == .needsLogin, prError.isEmpty {
+            items.append(Attention(id: "queue-login", symbol: "key", tone: .warning, title: "Hàng đợi triển khai cần đăng nhập Bitbucket",
+                                   detail: "Đăng nhập xong hàng đợi tự chạy tiếp.", button: "Đăng nhập lại Bitbucket") {
                 loginRequest = BitbucketLoginRequest(forPipeline: true)
             })
         }

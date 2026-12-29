@@ -308,56 +308,67 @@ private struct BranchPath: View {
 
 struct DeploymentQueueView: View {
     @ObservedObject var model: AppModel
-    @FocusState private var focus: Field?
+    let signIn: () -> Void
 
-    private enum Field { case workspace, reviewer }
-
-    private var locked: Bool { model.queueActive || model.queueBusy }
-    private var workspaceValid: Bool {
-        model.queueWorkspace.range(of: #"^[a-zA-Z0-9_-]+$"#, options: .regularExpression) != nil
+    private var state: (text: String, tone: Tone) {
+        switch model.queueState {
+        case .running: return model.queueProblem.isEmpty ? ("Đang tự chạy", .success) : ("Đang thử lại", .warning)
+        case .paused: return ("Đã tạm dừng", .neutral)
+        case .needsLogin: return ("Cần đăng nhập Bitbucket", .warning)
+        case .waiting: return ("Đợi kết nối server", .neutral)
+        }
     }
-    private var reviewerValid: Bool { UUID(uuidString: model.queueReviewer) != nil }
+
+    private var detail: String {
+        switch model.queueState {
+        case .running:
+            if !model.queueProblem.isEmpty { return model.queueProblem }
+            guard let last = model.queueLastScan else { return "Đang quét lần đầu…" }
+            return "Quét gần nhất \(last.formatted(date: .omitted, time: .standard)). Tối đa một bước mỗi 30 giây, chỉ chạy khi app đang mở."
+        case .paused: return "Không quét và không chạy bước nào cho tới khi bạn bấm Tiếp tục."
+        case .needsLogin: return "Đăng nhập xong hàng đợi tự chạy tiếp."
+        case .waiting: return "Hàng đợi tự chạy lại khi có kết nối."
+        }
+    }
+
+    private var scope: String {
+        let workspaces = model.queueWorkspaces.joined(separator: ", ")
+        return [model.queueReviewerName.isEmpty ? "" : "PR giao cho \(model.queueReviewerName)",
+                workspaces.isEmpty ? "" : "Workspace \(workspaces)"].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var emptyText: String {
+        switch model.queueState {
+        case .running:
+            if !model.queueProblem.isEmpty { return "Chưa đọc được hàng đợi. App đang tự thử lại." }
+            return model.queueLastScan == nil ? "Đang kiểm tra…" : "Không có nhánh chờ. Nhánh mới sẽ hiện ở lần quét tới."
+        case .paused: return "Hàng đợi đang tạm dừng."
+        case .needsLogin: return "Đăng nhập Bitbucket để kiểm tra hàng đợi."
+        case .waiting: return "Đợi kết nối server."
+        }
+    }
 
     var body: some View {
         PageBody {
-            SectionGroup("Quét hàng đợi",
-                         detail: "PR đang mở giao cho reviewer bên dưới. PR vào dev, qc, uat cùng nhánh nguồn và commit dùng chung một lượt.",
+            SectionGroup("Tự chạy hàng đợi",
+                         detail: "Tự chạy tiếp bước đang dừng của PR giao cho bạn vào dev, qc, uat. PR cùng nhánh nguồn và commit dùng chung một lượt.",
                          inset: true) {
-                VStack(alignment: .leading, spacing: Space.l) {
-                    HStack(alignment: .top, spacing: Space.l) {
-                        LabeledInput(label: "Workspace",
-                                     error: workspaceValid || model.queueWorkspace.isEmpty ? "" : "Chỉ dùng chữ, số, _ và -") {
-                            TextField("Workspace", text: $model.queueWorkspace).focused($focus, equals: .workspace)
-                                .fieldChrome(focused: focus == .workspace, invalid: !workspaceValid && !model.queueWorkspace.isEmpty)
-                        }
-                        .frame(width: 260)
-                        LabeledInput(label: "Reviewer UUID",
-                                     error: reviewerValid || model.queueReviewer.isEmpty ? "" : "UUID chưa đúng định dạng") {
-                            TextField("Reviewer UUID", text: $model.queueReviewer).focused($focus, equals: .reviewer).monospaced()
-                                .fieldChrome(focused: focus == .reviewer, invalid: !reviewerValid && !model.queueReviewer.isEmpty)
-                        }
-                    }
-                    .disabled(locked)
-                }
-                .padding(Space.l)
-                Hairline()
                 FitLine(minLeading: 300) {
-                    HStack(spacing: Space.m) {
-                        Toggle("Tự chạy tiếp", isOn: $model.queueLive)
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(AppPalette.switchOn).disabled(locked)
-                        VStack(alignment: .leading, spacing: Space.xxs) {
-                            Text("Tự chạy tiếp").font(GPType.control).accessibilityHidden(true)
-                            Text(model.queueLive ? "Tối đa một bước mỗi 30 giây. Giữ app mở để tiếp tục quét."
-                                 : "Xem thử: chỉ đọc dữ liệu Bitbucket, không chạy gì.")
-                                .font(GPType.meta).foregroundStyle(AppPalette.inkMuted).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        StateLabel(state.text, tone: state.tone)
+                        Text(detail).font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        if !scope.isEmpty {
+                            Text(scope).font(GPType.meta).foregroundStyle(AppPalette.inkMuted).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     HStack(spacing: Space.m) {
                         if model.queueBusy { ProgressView().controlSize(.small) }
-                        StateLabel(model.queueActive ? "Đang quét mỗi 30 giây" : "Đã dừng", tone: model.queueActive ? .success : .neutral)
-                        Button(model.queueActive ? "Dừng" : model.queueLive ? "Bật tự động" : "Xem thử") { model.toggleQueue() }
-                            .buttonStyle(ActionButtonStyle(prominent: !model.queueActive))
-                            .disabled(!model.queueActive && (model.queueBusy || !workspaceValid || !reviewerValid))
+                        if model.queueState == .needsLogin {
+                            Button("Đăng nhập Bitbucket", action: signIn).buttonStyle(.primaryAction)
+                        }
+                        Button(model.queuePaused ? "Tiếp tục" : "Tạm dừng") { model.setQueuePaused(!model.queuePaused) }
+                            .buttonStyle(ActionButtonStyle(prominent: model.queuePaused))
                     }
                 }
                 .padding(Space.l)
@@ -366,8 +377,7 @@ struct DeploymentQueueView: View {
                 SectionGroup("Đang chờ (\(model.queueItems.count))") {
                     Hairline()
                     if model.queueItems.isEmpty {
-                        Label(model.queueBusy ? "Đang kiểm tra…" : model.queueActive ? "Không có nhánh chờ. Nhánh mới sẽ hiện ở lần quét tới."
-                              : "Quét đang tắt. Bật quét để kiểm tra hàng đợi.", systemImage: "tray")
+                        Label(emptyText, systemImage: "tray")
                             .foregroundStyle(AppPalette.inkMuted).fixedSize(horizontal: false, vertical: true)
                             .padding(.vertical, Space.l)
                     }

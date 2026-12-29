@@ -227,6 +227,15 @@ struct BitbucketSession: Equatable {
         return words
     }
 
+    // MARK: Saving
+
+    /// Whether a confirmed sign-in is stored without a click: it must be the person already saved there,
+    /// or, for a place without a known owner, someone who signed in just now.
+    static func savesItself(user: String, owner: String?, fresh: Bool) -> Bool {
+        guard let owner else { return fresh }
+        return owner.lowercased() == user.lowercased()
+    }
+
     // MARK: Requests
 
     static func applyHeaders(to request: inout URLRequest, cookie: String, csrfToken: String, referer: String) {

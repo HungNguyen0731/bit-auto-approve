@@ -250,7 +250,8 @@ extension AppView {
         .background(AppPalette.canvas)
         .onAppear { accountSessionName = "" }
         .sheet(isPresented: $showingAccountLogin) {
-            BitbucketLoginSheet(network: model.bitbucketLoginSession) { session, identity, _ in
+            BitbucketLoginSheet(network: model.bitbucketLoginSession,
+                                initial: draftAccount.id.map { .account($0) } ?? .newAccount) { session, identity, _ in
                 draftAccount.cookie = session.cookie
                 draftAccount.csrfToken = session.csrfToken
                 if draftAccount.name.isEmpty { draftAccount.name = "Bitbucket - \(identity.displayName)" }

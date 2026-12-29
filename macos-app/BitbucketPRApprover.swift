@@ -4625,6 +4625,14 @@ struct RunSummary: Decodable, Equatable {
 
 enum SessionDestination: Hashable {
     case local, newAccount, account(String)
+
+    var ownerKey: String? {
+        switch self {
+        case .local: return "local"
+        case .newAccount: return nil
+        case .account(let id): return "account:" + id
+        }
+    }
 }
 
 struct BitbucketLoginRequest: Identifiable {
@@ -5487,7 +5495,8 @@ enum VpnConnectionStatus: String {
 
     func logout() async {
         restoreTask?.cancel()
-        if queueActive { toggleQueue(); queueLive = false }
+        resetQueue()
+        queueReviewer = nil; queueRejected = nil; queueReviewerName = ""; queueLog = []
         // The server part must not delay leaving; it also may be unreachable.
         let request = origin.flatMap { URL(string: "/api/session/logout", relativeTo: $0)?.absoluteURL }.map { url in
             var request = URLRequest(url: url, timeoutInterval: 10)
@@ -5517,6 +5526,7 @@ enum VpnConnectionStatus: String {
         busy = true; defer { busy = false }
         var draft = input
         do {
+            var owner = ""
             let changesSession = draft.authType == "session" && !(draft.cookie + draft.csrfToken).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if changesSession {
                 draft.cookie = BitbucketSession.cleanCookie(draft.cookie)
@@ -5524,12 +5534,13 @@ enum VpnConnectionStatus: String {
                 if draft.csrfToken.isEmpty { draft.csrfToken = BitbucketSession.csrf(inCookieHeader: draft.cookie) }
                 guard !draft.cookie.isEmpty else { throw BitbucketSession.Failure.noCookie }
                 guard !draft.csrfToken.isEmpty else { throw BitbucketSession.Failure.noCsrf }
-                do { _ = try await BitbucketSession.identity(cookie: draft.cookie, using: bitbucketLoginSession) }
+                do { owner = try await BitbucketSession.identity(cookie: draft.cookie, using: bitbucketLoginSession).uuid }
                 catch BitbucketSession.Failure.notSignedIn { throw BitbucketSession.Failure.notSignedIn }
                 catch { logConsole("⚠️ Chưa kiểm tra được phiên Bitbucket: \(error.localizedDescription)") }
             }
             let saved = try await storeAccount(draft)
             if changesSession {
+                if !owner.isEmpty { Self.rememberSessionOwner(owner, of: .account(saved.id)) }
                 storeLocally(accountId: saved.id, cookie: draft.cookie, csrf: draft.csrfToken, token: "")
             } else if !draft.token.isEmpty {
                 storeLocally(accountId: saved.id, cookie: "", csrf: "", token: draft.token)
@@ -5537,6 +5548,19 @@ enum VpnConnectionStatus: String {
             message = "Đã lưu account. Token được mã hóa trên server và trong kho bảo mật của máy này."
             await refresh(); return true
         } catch { report(error); return false }
+    }
+
+    /// Bitbucket user (its public UUID) last saved to each destination; decides when a remembered sign-in may save itself.
+    static func sessionOwner(of destination: SessionDestination) -> String? {
+        guard let key = destination.ownerKey else { return nil }
+        return (UserDefaults.standard.dictionary(forKey: "bitbucketSessionOwners") as? [String: String])?[key]
+    }
+
+    private static func rememberSessionOwner(_ uuid: String, of destination: SessionDestination) {
+        guard let key = destination.ownerKey else { return }
+        var owners = UserDefaults.standard.dictionary(forKey: "bitbucketSessionOwners") as? [String: String] ?? [:]
+        owners[key] = uuid
+        UserDefaults.standard.set(owners, forKey: "bitbucketSessionOwners")
     }
 
     private func storeLocally(accountId: String, cookie: String, csrf: String, token: String) {
@@ -5552,6 +5576,7 @@ enum VpnConnectionStatus: String {
     func saveBitbucketSession(_ session: BitbucketSession, identity: BitbucketSession.Identity,
                               to destination: SessionDestination, forPipeline: Bool) async -> String? {
         func use(accountId: String) {
+            Self.rememberSessionOwner(identity.uuid, of: accountId.isEmpty ? .local : .account(accountId))
             if forPipeline {
                 rememberManualCredentials()
                 var config = pipelineConfig
@@ -7068,80 +7093,144 @@ enum VpnConnectionStatus: String {
         return prRegistry.contains(pr.key, account: identity)
     }
 
-    @Published var queueWorkspace = UserDefaults.standard.string(forKey: "deploymentQueueWorkspace") ?? ""
-    @Published var queueReviewer = UserDefaults.standard.string(forKey: "deploymentQueueReviewer") ?? ""
-    @Published var queueActive = false
-    @Published var queueLive = false
+    /// The queue runs by itself while a Bitbucket session works; only the person's own pause is remembered.
+    enum QueueState { case running, paused, needsLogin, waiting }
+    private struct QueueCredentials: Equatable { let cookie: String, csrf: String }
+    @Published private(set) var queuePaused = UserDefaults.standard.bool(forKey: "deploymentQueuePaused")
+    @Published private(set) var queueReviewerName = ""
+    @Published private(set) var queueProblem = ""
+    @Published private(set) var queueLastScan: Date?
     @Published var queueLog: [String] = []
-    @Published var queueItems: [String] = []
-    @Published var queueBusy = false
+    @Published private(set) var queueItems: [String] = []
+    @Published private(set) var queueBusy = false
     private var queueNext = Date.distantPast
     private var queueEpoch = 0
-    private var queueConfig: PipelineConfig?
+    private var queueReads = 0
+    private var queueReviewer: (credentials: QueueCredentials, uuid: UUID)?
+    /// Bitbucket said this session is signed out; asking again with it is pointless.
+    @Published private var queueRejected: QueueCredentials?
+    // Settled facts about commits, kept so each scan reads less.
+    /// Valid only for the same set of PRs: once one is merged, another one on that commit may still need its turn.
+    private var queuePassed: [DeploymentGroup: Set<PRKey>] = [:]
+    private var queueHashes: [String: String] = [:]
+    /// Already reported as unreadable, so the log says it once.
+    private var queueSkipped = Set<String>()
     private let queueFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("GitPulse/deployment-resume.json")
 
     private func noteQueue(_ message: String) {
         let stamp = Date().formatted(date: .numeric, time: .standard)
+        // An unchanged result only moves its time forward.
+        if queueLog.first?.hasSuffix("  ·  " + message) == true { queueLog.removeFirst() }
         queueLog.insert("\(stamp)  ·  \(message)", at: 0)
         queueLog = Array(queueLog.prefix(300))
     }
 
-    func toggleQueue() {
+    private var queueCredentials: QueueCredentials? {
+        let cookie = sanitizeCookie(pipelineConfig.cookie)
+        var csrf = sanitizeCsrf(pipelineConfig.csrfToken)
+        if csrf.isEmpty { csrf = BitbucketSession.csrf(inCookieHeader: cookie) }
+        return cookie.isEmpty || csrf.isEmpty ? nil : QueueCredentials(cookie: cookie, csrf: csrf)
+    }
+
+    var queueWorkspaces: [String] {
+        DeploymentQueuePolicy.workspaces(of: [pipelineConfig.repository] + jobs.filter(\.enabled).flatMap(\.rules.repositories))
+    }
+
+    var queueState: QueueState {
+        if queuePaused { return .paused }
+        guard authenticated, !needsReauth else { return .waiting }
+        guard let current = queueCredentials, current != queueRejected else { return .needsLogin }
+        return .running
+    }
+
+    func setQueuePaused(_ paused: Bool) {
+        guard paused != queuePaused else { return }
+        queuePaused = paused
+        UserDefaults.standard.set(paused, forKey: "deploymentQueuePaused")
+        resetQueue()
+        noteQueue(paused ? "Đã tạm dừng" : "Tiếp tục tự chạy")
+        tickQueue()
+    }
+
+    /// Makes a scan in progress stop before its next step and forgets what it showed.
+    private func resetQueue() {
         queueEpoch += 1
-        queueActive.toggle()
-        queueConfig = queueActive ? pipelineConfig : nil
+        queueNext = .distantPast
         queueItems = []
-        if queueActive {
-            UserDefaults.standard.set(queueWorkspace, forKey: "deploymentQueueWorkspace")
-            UserDefaults.standard.set(queueReviewer, forKey: "deploymentQueueReviewer")
-            queueNext = .distantPast
-            noteQueue("\(queueWorkspace) · " + (queueLive ? "Bật tự chạy tiếp" : "Bắt đầu xem thử"))
-            tickQueue()
-        } else { noteQueue("Đã dừng quét") }
+        queueProblem = ""
+        queueLastScan = nil
+        queueSkipped = []
     }
 
     func tickQueue() {
-        guard queueActive else { return }
-        // An expired owner session only pauses the queue; another Bitbucket account must stop it.
-        guard authenticated, !needsReauth else { return }
-        guard queueConfig == pipelineConfig else {
-            toggleQueue()
-            queueLive = false
-            noteQueue("Tài khoản Bitbucket đã đổi. Kiểm tra tài khoản trước khi bật lại.")
-            return
+        guard queueState == .running, !queueBusy, let credentials = queueCredentials else { return }
+        if let known = queueReviewer, known.credentials != credentials {
+            // Another session was saved: find out whose it is before anything else runs.
+            queueReviewer = nil; queueRejected = nil; queueReviewerName = ""
+            resetQueue()
         }
-        guard !queueBusy, Date() >= queueNext else { return }
+        guard Date() >= queueNext else { return }
         queueBusy = true
-        queueNext = Date().addingTimeInterval(30)
+        queueReads = 0
         let epoch = queueEpoch
         Task {
             defer { queueBusy = false }
-            do { try await scanQueue(epoch: epoch) }
-            catch is CancellationError { return }
-            catch {
-                if let delay = (error as? PRReadError)?.retryAfter {
-                    queueNext = max(queueNext, Date().addingTimeInterval(delay))
+            var delay: TimeInterval = 60
+            do {
+                try await scanQueue(epoch: epoch, credentials: credentials)
+                guard queueEpoch == epoch else { return }
+                queueProblem = ""
+                queueLastScan = Date()
+                delay = DeploymentQueuePolicy.delay(afterReads: queueReads)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard queueEpoch == epoch, queueCredentials == credentials else { return }
+                if case BitbucketSession.Failure.notSignedIn = error {
+                    queueRejected = credentials
+                    queueItems = []
+                    noteQueue("Phiên Bitbucket đã hết hạn. Đăng nhập lại để hàng đợi tự chạy tiếp.")
+                    return
                 }
-                if let failure = error as? PRReadError, [401,403,404].contains(failure.status) {
-                    toggleQueue()
-                    queueLive = false
-                    noteQueue("Kiểm tra phiên Cookie, CSRF và quyền truy cập Bitbucket.")
-                }
+                let failure = error as? PRReadError
+                // Signed out is only certain once the user endpoint says so; the next scan asks it again.
+                // Status 0 without a wait time covers a sign-in page sent instead of data.
+                if let failure, failure.status == 401 || (300..<400).contains(failure.status)
+                    || (failure.status == 0 && failure.retryAfter == nil) { queueReviewer = nil }
+                delay = max(delay, failure?.retryAfter ?? 0, DeploymentQueuePolicy.delay(afterReads: queueReads))
+                queueProblem = error.localizedDescription
                 noteQueue("Lỗi · " + error.localizedDescription)
             }
+            queueNext = max(queueNext, Date().addingTimeInterval(delay))
         }
     }
 
-    private func scanQueue(epoch: Int) async throws {
+    private func scanQueue(epoch: Int, credentials: QueueCredentials) async throws {
         func valid() -> Bool {
-            queueActive && queueEpoch == epoch && authenticated && !needsReauth && queueConfig == pipelineConfig
+            queueState == .running && queueEpoch == epoch && queueCredentials == credentials
         }
-        guard let reviewer = UUID(uuidString: queueReviewer) else { throw PRReadError() }
-        let session = WorkspaceSession(workspace: queueWorkspace, reviewer: reviewer,
-                                       cookie: sanitizeCookie(pipelineConfig.cookie), csrf: sanitizeCsrf(pipelineConfig.csrfToken))
+        let workspaces = queueWorkspaces
+        guard !workspaces.isEmpty else { throw PRReadError(message: "Chưa có repository nào để quét. Thêm job hoặc cấu hình server trước.") }
+        let reviewer: UUID
+        if let known = queueReviewer, known.credentials == credentials { reviewer = known.uuid }
+        else {
+            let identity = try await BitbucketSession.identity(cookie: credentials.cookie, using: bitbucketLoginSession)
+            guard valid() else { throw CancellationError() }
+            guard let uuid = UUID(uuidString: identity.uuid.trimmingCharacters(in: CharacterSet(charactersIn: "{}"))) else {
+                throw BitbucketSession.Failure.badResponse
+            }
+            reviewer = uuid
+            queueReviewer = (credentials, uuid)
+            if queueReviewerName != identity.displayName { noteQueue("Tự chạy cho \(identity.displayName) · \(workspaces.joined(separator: ", "))") }
+            queueReviewerName = identity.displayName
+        }
+        func session(_ workspace: String) -> WorkspaceSession {
+            WorkspaceSession(workspace: workspace, reviewer: reviewer, cookie: credentials.cookie, csrf: credentials.csrf)
+        }
         func read(_ request: URLRequest, _ context: String) async throws -> [String:Any] {
             guard valid() else { throw CancellationError() }
+            queueReads += 1
             do { return try await prReader.object(request) }
             catch var error as PRReadError {
                 error.message = context + " · " + error.localizedDescription
@@ -7151,24 +7240,39 @@ enum VpnConnectionStatus: String {
         func repoRequest(_ repo: String, _ path: String) throws -> URLRequest {
             guard PRIdentity.repository(repo) == repo,
                   let url = URL(string: "https://bitbucket.org/!api/2.0/repositories/\(repo)/\(path)") else { throw PRReadError() }
-            return try session.request(url)
+            return try session(String(repo.prefix { $0 != "/" })).request(url)
         }
         func fetch(_ repo: String, _ path: String) async throws -> [String:Any] {
             try await read(repoRequest(repo, path), repo + " · " + path)
         }
         var reviews: [PRKey: WorkspaceReview] = [:]
         var total = 0
-        for page in 1...1000 {
-            let response = try await read(session.reviews(page: page), "Danh sách PR · trang \(page)")
-            guard let rows = response["values"] as? [[String:Any]] else { throw PRReadError() }
-            for row in rows {
-                if let review = WorkspaceReview(row, workspace: session.workspace) { reviews[review.key] = review }
-            }
-            total += rows.count
-            if rows.isEmpty || (response["size"] as? Int).map({ total >= $0 }) ??
-                (response["next"] as? String == nil && rows.count < 20) { break }
-            guard page < 1000 else { throw PRReadError(message: "Chưa quét đủ danh sách PR") }
+        // One repository or workspace without access must not hold up the others.
+        var refused: [String: PRReadError] = [:]
+        func skip(_ name: String, _ error: PRReadError) throws {
+            guard error.status == 403 || error.status == 404 else { throw error }
+            refused[name] = error
+            if queueSkipped.insert(name).inserted { noteQueue("Bỏ qua \(name) · HTTP \(error.status), tài khoản này không đọc được") }
         }
+        for workspace in workspaces {
+            var listed = 0
+            do {
+                for page in 1...1000 {
+                    let response = try await read(session(workspace).reviews(page: page), "Danh sách PR \(workspace) · trang \(page)")
+                    guard let rows = response["values"] as? [[String:Any]] else { throw PRReadError() }
+                    for row in rows {
+                        if let review = WorkspaceReview(row, workspace: workspace) { reviews[review.key] = review }
+                    }
+                    listed += rows.count
+                    if rows.isEmpty || (response["size"] as? Int).map({ listed >= $0 }) ??
+                        (response["next"] as? String == nil && rows.count < 20) { break }
+                    guard page < 1000 else { throw PRReadError(message: "Chưa quét đủ danh sách PR") }
+                }
+            } catch let error as PRReadError { try skip(workspace, error) }
+            total += listed
+        }
+        // Everything refused usually means the VPN or the IP whitelist, not missing rights.
+        if refused.count == workspaces.count, let error = refused.values.first { throw error }
         var finished = Set<DeploymentGroup>()
         var candidates: [DeploymentCandidate] = []
         var busy = false
@@ -7177,48 +7281,55 @@ enum VpnConnectionStatus: String {
         let groups = Dictionary(grouping: reviews.values) { DeploymentGroup(repo: $0.key.repository, branch: $0.branch, commit: $0.hash) }
         for entry in groups.keys.sorted(by: { ($0.repo, $0.branch, $0.commit) < ($1.repo, $1.branch, $1.commit) }) {
             let repo = entry.repo
-            var hash = entry.commit
-            if hash.count < 40 {
-                let commit = try await fetch(repo, "commit/\(hash)")
-                guard let full = commit["hash"] as? String, full.count == 40, full.hasPrefix(hash),
-                      full.allSatisfy({ $0.isHexDigit }) else { throw PRReadError() }
-                hash = full
-            }
-            let group = DeploymentGroup(repo: repo, branch: entry.branch, commit: hash)
-            let page = try await fetch(repo, "pipelines/?target.commit.hash=\(hash)&sort=-created_on&pagelen=100")
-            guard let values = page["values"] as? [[String:Any]] else { throw PRReadError() }
-            if let passed = PRMonitoringPolicy.sharedBuild(values, branch: group.branch, commit: hash) {
-                finished.insert(group)
-                noteQueue("\(repo) · \(group.branch) · Build #\(passed) đạt · bỏ qua các lượt dừng trùng")
-                continue
-            }
-            for pipeline in values {
-                guard let target = pipeline["target"] as? [String:Any],
-                      let id = (target["pullrequest"] as? [String:Any])?["id"] as? Int,
-                      let review = reviews[PRKey(repository: repo, number: id)],
-                      review.branch == group.branch, review.hash == entry.commit,
-                      (target["commit"] as? [String:Any])?["hash"] as? String == hash,
-                      let raw = pipeline["uuid"] as? String,
-                      let uuid = UUID(uuidString: raw.trimmingCharacters(in: CharacterSet(charactersIn: "{}"))),
-                      let number = pipeline["build_number"] as? Int, seen.insert(review.key).inserted else { continue }
-                let dest = review.destination
-                let kind = PRPipelineState.kind(pipeline["state"] as? [String:Any] ?? [:])
-                if kind == .success { finished.insert(group); continue }
-                guard kind == .paused || kind == .running else { continue }
-                let path = "pipelines/%7B\(uuid.uuidString.lowercased())%7D/steps?pagelen=100"
-                let response = try await fetch(repo, path)
-                guard let steps = response["values"] as? [[String:Any]], response["next"] == nil else {
-                    throw PRReadError(message: "Không đọc đủ các bước build #\(number)")
+            guard refused[repo] == nil else { continue }
+            do {
+                var hash = entry.commit
+                if let known = queueHashes[repo + " " + hash] { hash = known }
+                else if hash.count < 40 {
+                    let commit = try await fetch(repo, "commit/\(hash)")
+                    guard let full = commit["hash"] as? String, full.count == 40, full.hasPrefix(hash),
+                          full.allSatisfy({ $0.isHexDigit }) else { throw PRReadError() }
+                    queueHashes[repo + " " + hash] = full
+                    hash = full
                 }
-                if steps.contains(where: { ($0["state"] as? [String:Any])?["name"] as? String == "IN_PROGRESS" }) {
-                    busy = true
-                }
-                guard let step = steps.compactMap(DeploymentCandidate.eligibleStep).first else {
-                    ignored += 1
+                let group = DeploymentGroup(repo: repo, branch: entry.branch, commit: hash)
+                let members = Set(groups[entry, default: []].map(\.key))
+                if queuePassed[group] == members { finished.insert(group); continue }
+                let page = try await fetch(repo, "pipelines/?target.commit.hash=\(hash)&sort=-created_on&pagelen=100")
+                guard let values = page["values"] as? [[String:Any]] else { throw PRReadError() }
+                if PRMonitoringPolicy.sharedBuild(values, branch: group.branch, commit: hash) != nil {
+                    finished.insert(group)
+                    queuePassed[group] = members
                     continue
                 }
-                candidates.append(DeploymentCandidate(group: group, pr: id, destination: dest, pipeline: uuid, number: number, step: step))
-            }
+                for pipeline in values {
+                    guard let target = pipeline["target"] as? [String:Any],
+                          let id = (target["pullrequest"] as? [String:Any])?["id"] as? Int,
+                          let review = reviews[PRKey(repository: repo, number: id)],
+                          review.branch == group.branch, review.hash == entry.commit,
+                          (target["commit"] as? [String:Any])?["hash"] as? String == hash,
+                          let raw = pipeline["uuid"] as? String,
+                          let uuid = UUID(uuidString: raw.trimmingCharacters(in: CharacterSet(charactersIn: "{}"))),
+                          let number = pipeline["build_number"] as? Int, seen.insert(review.key).inserted else { continue }
+                    let dest = review.destination
+                    let kind = PRPipelineState.kind(pipeline["state"] as? [String:Any] ?? [:])
+                    if kind == .success { finished.insert(group); continue }
+                    guard kind == .paused || kind == .running else { continue }
+                    let path = "pipelines/%7B\(uuid.uuidString.lowercased())%7D/steps?pagelen=100"
+                    let response = try await fetch(repo, path)
+                    guard let steps = response["values"] as? [[String:Any]], response["next"] == nil else {
+                        throw PRReadError(message: "Không đọc đủ các bước build #\(number)")
+                    }
+                    if steps.contains(where: { ($0["state"] as? [String:Any])?["name"] as? String == "IN_PROGRESS" }) {
+                        busy = true
+                    }
+                    guard let step = steps.compactMap(DeploymentCandidate.eligibleStep).first else {
+                        ignored += 1
+                        continue
+                    }
+                    candidates.append(DeploymentCandidate(group: group, pr: id, destination: dest, pipeline: uuid, number: number, step: step))
+                }
+            } catch let error as PRReadError { try skip(repo, error) }
         }
         guard valid() else { return }
         let history = try DeploymentHistory.read(queueFile)
@@ -7236,7 +7347,6 @@ enum VpnConnectionStatus: String {
         guard !busy, !prRecoveryBusy, Date() >= prRecoveryCooldownUntil, history.available(at: Date()) else {
             noteQueue("Chờ lượt trước · " + summary); return
         }
-        guard queueLive else { noteQueue("Xem thử · " + job.label + " · " + summary); return }
         prRecoveryBusy = true
         defer { prRecoveryBusy = false }
         let path = "pipelines/%7B\(job.pipeline.uuidString.lowercased())%7D/steps/%7B\(job.step.uuidString.lowercased())%7D"
@@ -7572,6 +7682,8 @@ struct GenerativeAgentsBoardView: NSViewRepresentable {
     @Published private(set) var checking = false
     @Published private(set) var popupOpen = false
     @Published private(set) var ready: (session: BitbucketSession, identity: BitbucketSession.Identity)?
+    /// True when nobody was signed in here before, so whoever is confirmed signed in on purpose just now.
+    private(set) var fresh = false
 
     let container = NSView()
     private let webView: WKWebView
@@ -7582,13 +7694,15 @@ struct GenerativeAgentsBoardView: NSViewRepresentable {
     private var nextCheck = Date.distantPast
     private var confirmed: (cookie: String, identity: BitbucketSession.Identity)?
     private var openedSettings = false
+    /// Kept on disk between openings and used by this window only. Holding it also keeps cookies without an expiry date
+    /// until the app quits.
+    private static let browserStore = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "6B1F0C52-3D0E-4E0B-9A57-2C8E5B7D1A40")!)
     private static let signInURL = URL(string: "https://bitbucket.org/account/signin/")!
 
     init(network: URLSession) {
         self.network = network
         let configuration = WKWebViewConfiguration()
-        // Always start signed out: a sign-in left over from one account would be saved into another by itself.
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = Self.browserStore
         configuration.applicationNameForUserAgent = "Version/18.5 Safari/605.1.15"
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         webView = WKWebView(frame: .zero, configuration: configuration)
@@ -7596,7 +7710,13 @@ struct GenerativeAgentsBoardView: NSViewRepresentable {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         show(webView)
-        webView.load(URLRequest(url: Self.signInURL))
+        let run = generation
+        Task {
+            let known = !(await Self.browserStore.httpCookieStore.allCookies()).isEmpty
+            guard run == generation else { return }
+            fresh = !known
+            webView.load(URLRequest(url: Self.signInURL))
+        }
     }
 
     private func show(_ view: NSView) {
@@ -7683,6 +7803,7 @@ struct GenerativeAgentsBoardView: NSViewRepresentable {
             status = "Đang kiểm tra phiên vừa dán…"
             let identity = try await BitbucketSession.identity(cookie: session.cookie, using: network)
             guard run == generation else { return }
+            fresh = true
             finish(session, identity)
         } catch {
             guard run == generation else { return }
@@ -7692,7 +7813,7 @@ struct GenerativeAgentsBoardView: NSViewRepresentable {
         }
     }
 
-    /// Forgets the Bitbucket/Atlassian sign-in kept by this app only; the user's browsers are untouched.
+    /// Forgets everything this window remembers, Google/SSO included; the user's browsers are untouched.
     func startOver() async {
         generation += 1
         ready = nil; confirmed = nil; problem = ""; checking = false; openedSettings = false
@@ -7701,11 +7822,8 @@ struct GenerativeAgentsBoardView: NSViewRepresentable {
         closePopup()
         webView.stopLoading()
         let store = webView.configuration.websiteDataStore
-        let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        let records = await store.dataRecords(ofTypes: types).filter {
-            ["bitbucket.org", "atlassian.com", "atlassian.net"].contains($0.displayName.lowercased())
-        }
-        await store.removeData(ofTypes: types, for: records)
+        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        fresh = true
         webView.load(URLRequest(url: Self.signInURL))
     }
 
@@ -7789,6 +7907,12 @@ struct BitbucketLoginSheet: View {
         }
     }
 
+    /// A remembered sign-in may belong to someone other than the owner of this destination; then a click decides.
+    private var savesItself: Bool {
+        guard let ready = login.ready else { return false }
+        return BitbucketSession.savesItself(user: ready.identity.uuid, owner: AppModel.sessionOwner(of: destination), fresh: login.fresh)
+    }
+
     var body: some View {
         let problem = saveProblem.isEmpty ? login.problem : saveProblem
         VStack(spacing: 0) {
@@ -7797,6 +7921,10 @@ struct BitbucketLoginSheet: View {
                     Text("Đăng nhập Bitbucket").font(GPType.inspector).accessibilityAddTraits(.isHeader)
                     Label(login.status, systemImage: login.ready == nil ? "person.crop.circle.badge.questionmark" : "checkmark.seal.fill")
                         .font(GPType.body).foregroundStyle(login.ready == nil ? AppPalette.inkMuted : AppPalette.mint)
+                    if login.ready != nil, savedTo == nil, !saving, problem.isEmpty, !savesItself {
+                        Text("Phiên này chưa được lưu. Đúng người dùng thì bấm Lưu phiên này, không đúng thì bấm Đổi người dùng.")
+                            .font(GPType.body).foregroundStyle(AppPalette.amber).fixedSize(horizontal: false, vertical: true)
+                    }
                     if !problem.isEmpty {
                         Text(problem).font(GPType.body).foregroundStyle(AppPalette.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
@@ -7809,7 +7937,7 @@ struct BitbucketLoginSheet: View {
                 Button("Kiểm tra lại") { Task { await login.check(force: true) } }
                     .disabled(login.checking || login.ready != nil)
                 Button("Đổi người dùng") { saveProblem = ""; Task { await login.startOver() } }
-                    .help("Bỏ phiên đang mở rồi đăng nhập lại từ đầu")
+                    .help("Xóa đăng nhập đang nhớ trong cửa sổ này rồi đăng nhập lại từ đầu")
             }
             .disabled(saving)
             .padding(.horizontal, 20).padding(.vertical, 12)
@@ -7842,7 +7970,7 @@ struct BitbucketLoginSheet: View {
         .interactiveDismissDisabled(saving)
         .onChange(of: login.ready?.session) { _, session in
             savedTo = nil
-            if session != nil { save() }
+            if session != nil, savesItself { save() }
         }
         .task {
             if pasteFirst { await login.paste() }

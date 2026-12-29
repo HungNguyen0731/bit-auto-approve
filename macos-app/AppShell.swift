@@ -401,7 +401,7 @@ struct AppView: View {
         case .unfinishedPRs: UnsuccessfulPRsView(model: model) { open(.git) }
         case .jobs: jobsPage
         case .runs: runsPage
-        case .queue: DeploymentQueueView(model: model)
+        case .queue: DeploymentQueueView(model: model) { loginRequest = BitbucketLoginRequest(forPipeline: true) }
         case .environments: environmentsPage
         case .git: GitManagerView(model: gitModel, appModel: model)
         case .teams: teamsPage
