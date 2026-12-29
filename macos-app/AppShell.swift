@@ -116,9 +116,6 @@ struct AppView: View {
     @State var serverActionToConfirm: ServerActionConfirmation?
     @State var selectedEnvScopes: [String: String] = ["dev": "All", "qc": "All", "uat": "All", "demo": "All"]
     @State var selectedEnvRestartService: [String: String] = ["dev": "core-fe", "qc": "core-fe", "uat": "core-fe", "demo": "core-fe"]
-    @State var loginRequest: BitbucketLoginRequest?
-    @State var showingAccountLogin = false
-    @State var accountSessionName = ""
     @State var missingCredentialAlert = false
     @State var showingServerAddress = false
     @State var showingCommands = false
@@ -155,7 +152,7 @@ struct AppView: View {
                     .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 280)
             } detail: {
                 detail.background(AppPalette.canvas)
-                    .navigationTitle(page.title)
+                    .navigationTitle(model.bitbucketLogin == nil ? page.title : "Đăng nhập Bitbucket")
                     .navigationSubtitle(subtitle)
                     .toolbar { toolbar }
             }
@@ -214,10 +211,9 @@ struct AppView: View {
         list.append(AppCommand(title: "Town Board", group: "Đi tới", symbol: AppPage.townBoard.symbol) { open(.townBoard) })
         list.append(AppCommand(title: "Làm mới dữ liệu", group: "Thao tác", symbol: "arrow.clockwise", keys: "⌘R") { refreshPage() })
         list.append(AppCommand(title: "Tạo job duyệt PR", group: "Thao tác", symbol: "plus") { newJob() })
-        list.append(AppCommand(title: "Thêm account Bitbucket", group: "Thao tác", symbol: "person.badge.plus") { newAccount() })
-        list.append(AppCommand(title: "Đăng nhập lại Bitbucket", group: "Thao tác", symbol: "key") {
-            loginRequest = BitbucketLoginRequest(forPipeline: true)
-        })
+        list.append(AppCommand(title: "Thêm account Bitbucket", group: "Thao tác", symbol: "person.badge.plus") { model.signInBitbucket(forPipeline: false) })
+        list.append(AppCommand(title: "Kết nối lại Bitbucket", group: "Thao tác", symbol: "key") { model.reconnectBitbucket() })
+        list.append(AppCommand(title: "Đăng nhập lại Bitbucket từ đầu", group: "Thao tác", symbol: "person.badge.key") { model.signInBitbucket() })
         list.append(AppCommand(title: "Kiểm tra cập nhật", group: "Thao tác", symbol: "arrow.down.circle") {
             model.updates.presenting = true
             model.updates.perform(.check)
@@ -232,7 +228,10 @@ struct AppView: View {
 
     // MARK: Navigation
 
-    func open(_ item: AppPage) { page = item }
+    func open(_ item: AppPage) {
+        model.closeBitbucketLogin()
+        page = item
+    }
 
     /// Opens one exact run. A filter that would hide it is cleared.
     func openRun(_ id: String?) {
@@ -259,9 +258,12 @@ struct AppView: View {
         VStack(spacing: 0) {
             sessionNotice
             ZStack(alignment: .top) {
-                if model.restoring { loadingPage } else { selectedPage.id(page).pageRise() }
+                if model.restoring { loadingPage }
+                else if let login = model.bitbucketLogin { BitbucketLoginPage(login: login).transition(.opacity) }
+                else { selectedPage.id(page).pageRise() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(Motion.fade, value: model.bitbucketLogin == nil)
         }
         // Zero minimums: a wrapping notice reports a huge height at zero width, which made the split view outgrow the window.
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -269,11 +271,19 @@ struct AppView: View {
     }
 
     private var subtitle: String {
-        [page.section == page.title ? "" : page.section, refreshedText].filter { !$0.isEmpty }.joined(separator: " · ")
+        if model.bitbucketLogin != nil { return "Đăng nhập xong app tự lưu và quay lại" }
+        return [page.section == page.title ? "" : page.section, refreshedText].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        if page == .townBoard {
+        if let login = model.bitbucketLogin {
+            ToolbarItem(placement: .navigation) {
+                Button { if login.popupOpen { login.closePopup() } else { model.closeBitbucketLogin() } } label: {
+                    Label("Quay lại", systemImage: "chevron.left")
+                }
+                .buttonStyle(.automatic).help("Quay lại \(page.title)")
+            }
+        } else if page == .townBoard {
             ToolbarItem(placement: .navigation) {
                 Button { open(.settings) } label: { Label("Quay lại Cài đặt", systemImage: "chevron.left") }
                     .buttonStyle(.automatic).help("Quay lại Cài đặt")
@@ -284,7 +294,7 @@ struct AppView: View {
                 Button(action: toggleCommands) { Label("Tìm nhanh", systemImage: "magnifyingglass") }
                     .buttonStyle(.automatic).help("Tìm nhanh trang và thao tác (⌘K)")
             }
-            if page != .git {
+            if page != .git, model.bitbucketLogin == nil {
                 Button { refreshPage() } label: {
                     if pageLoading { ProgressView().controlSize(.small).accessibilityLabel("Đang làm mới") } else {
                         Label("Làm mới", systemImage: "arrow.clockwise")
@@ -303,7 +313,7 @@ struct AppView: View {
 
     /// An empty page offers the same action in its body instead.
     private var createInToolbar: Bool {
-        guard !model.restoring else { return false }
+        guard !model.restoring, model.bitbucketLogin == nil else { return false }
         return page == .overview && !model.runs.isEmpty || page == .jobs && !model.jobs.isEmpty
     }
 
@@ -343,7 +353,7 @@ struct AppView: View {
         case .unfinishedPRs: UnsuccessfulPRsView(model: model) { open(.git) }
         case .jobs: jobsPage
         case .runs: runsPage
-        case .queue: DeploymentQueueView(model: model) { loginRequest = BitbucketLoginRequest(forPipeline: true) }
+        case .queue: DeploymentQueueView(model: model) { model.reconnectBitbucket() }
         case .environments: environmentsPage
         case .git: GitManagerView(model: gitModel, appModel: model)
         case .teams: teamsPage
@@ -404,18 +414,6 @@ struct AppView: View {
     }
 
     // MARK: Shared helpers
-
-    var sessionDestinations: [(SessionDestination, String)] {
-        model.accounts.filter { $0.authType == "session" }.map { (.account($0.id), "Account \($0.name) (cả job approve)") }
-            + [(.newAccount, "Tạo account mới"), (.local, "Chỉ dùng trên máy này")]
-    }
-
-    var defaultSessionDestination: SessionDestination {
-        let sessions = model.accounts.filter { $0.authType == "session" }
-        if let selected = sessions.first(where: { $0.id == model.pipelineConfig.selectedAccountId }) { return .account(selected.id) }
-        if sessions.count == 1 { return .account(sessions[0].id) }
-        return sessions.isEmpty ? .newAccount : .local
-    }
 
     func newJob() {
         draftJob = JobDraft()
@@ -513,14 +511,6 @@ private struct AppSheets: ViewModifier {
             .sheet(isPresented: app.$showingAccount) { app.accountForm }
             .sheet(isPresented: app.$showingJob) { app.jobForm }
             .sheet(isPresented: app.$showingPipelineConfig) { app.pipelineConfigSheet }
-            // On the root view: Accounts, Overview and the server page all open it.
-            .sheet(item: app.$loginRequest) { request in
-                BitbucketLoginSheet(network: app.model.bitbucketLoginSession, destinations: app.sessionDestinations,
-                                    initial: request.destination ?? app.defaultSessionDestination,
-                                    pasteFirst: request.pasteFirst) { session, identity, destination in
-                    await app.model.saveBitbucketSession(session, identity: identity, to: destination, forPipeline: request.forPipeline)
-                }
-            }
             .confirmationDialog("Xóa Bitbucket account?", isPresented: present(app.$accountToDelete),
                                 presenting: app.accountToDelete) { account in
                 Button("Xóa account", role: .destructive) { Task { await app.model.deleteAccount(account.id) } }

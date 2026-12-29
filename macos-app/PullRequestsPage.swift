@@ -415,7 +415,8 @@ struct DeploymentQueueView: View {
                 }
                 HStack(spacing: Space.s) {
                     if model.queueState == .needsLogin {
-                        Button("Đăng nhập Bitbucket", action: signIn).buttonStyle(.primaryAction)
+                        Button(model.bitbucketConnecting ? "Đang kết nối lại…" : "Kết nối lại Bitbucket", action: signIn)
+                            .buttonStyle(.primaryAction).disabled(model.bitbucketConnecting)
                     }
                     Button { model.setQueuePaused(!model.queuePaused) } label: {
                         Label(model.queuePaused ? "Tiếp tục" : "Tạm dừng", systemImage: model.queuePaused ? "play.fill" : "pause.fill")

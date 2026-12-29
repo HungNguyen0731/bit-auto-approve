@@ -229,11 +229,30 @@ struct BitbucketSession: Equatable {
 
     // MARK: Saving
 
-    /// Whether a confirmed sign-in is stored without a click: it must be the person already saved there,
-    /// or, for a place without a known owner, someone who signed in just now.
-    static func savesItself(user: String, owner: String?, fresh: Bool) -> Bool {
-        guard let owner else { return fresh }
-        return owner.lowercased() == user.lowercased()
+    struct Candidate {
+        let id: String, name: String
+        var username: String?
+        /// Bitbucket user last confirmed for this account on this Mac.
+        var owner: String?
+    }
+
+    /// The account a confirmed sign-in belongs to, or nil when it needs a new one. An account known to be someone
+    /// else's is never chosen. `opened` is the account the sign-in was started from; without other evidence it only
+    /// counts when a person has just signed in (`trusted`), not for a remembered session.
+    static func account(for user: Identity, email: String?, among all: [Candidate], opened: String?, trusted: Bool) -> String? {
+        func same(_ left: String, _ right: String) -> Bool { left.caseInsensitiveCompare(right) == .orderedSame }
+        func pick(_ found: [Candidate]) -> String? { (found.first { $0.id == opened } ?? found.first)?.id }
+        if let id = pick(all.filter { $0.owner.map { same($0, user.uuid) } ?? false }) { return id }
+        let unknown = all.filter { $0.owner == nil }
+        if let email, let id = pick(unknown.filter { same($0.username ?? "", email) || same($0.name, email) }) { return id }
+        // A name alone is weaker evidence, so it has to point at exactly one account of nobody else's address.
+        let nobody = unknown.filter { !($0.username ?? "").contains("@") }
+        let local = email.flatMap { $0.split(separator: "@").first.map(String.init) }
+        let named = nobody.filter { account in
+            same(account.name, "Bitbucket - \(user.displayName)") || (local.map { same(account.name, $0) } ?? false)
+        }
+        if named.count == 1 { return named[0].id }
+        return trusted ? nobody.first { $0.id == opened }?.id : nil
     }
 
     // MARK: Requests
@@ -256,6 +275,24 @@ struct BitbucketSession: Equatable {
         applyHeaders(to: &request, cookie: cookie, csrfToken: "", referer: "https://bitbucket.org/")
         let (data, response) = try await session.data(for: request)
         return try identity(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
+    }
+
+    /// The primary address of the signed-in user. Nil when Bitbucket does not tell; the user's UUID then decides alone.
+    static func email(cookie: String, using session: URLSession) async -> String? {
+        var request = URLRequest(url: URL(string: apiBase + "/user/emails")!)
+        request.timeoutInterval = 10
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyHeaders(to: &request, cookie: cookie, csrfToken: "", referer: "https://bitbucket.org/")
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return email(in: data)
+    }
+
+    static func email(in data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["values"] as? [[String: Any]] else { return nil }
+        let primary = list.first { $0["is_primary"] as? Bool == true }
+        return (primary?["email"] as? String).flatMap { $0.contains("@") ? $0 : nil }
     }
 
     static func identity(status: Int, data: Data) throws -> Identity {

@@ -290,11 +290,9 @@ extension AppView {
                     }
                     if draftAccount.authType == "session" {
                         LabeledContent("Đăng nhập trong app") {
-                            HStack {
-                                if !accountSessionName.isEmpty {
-                                    StateLabel("Phiên của \(accountSessionName)", tone: .success)
-                                }
-                                Button("Đăng nhập để tự điền…") { showingAccountLogin = true }
+                            Button("Mở Bitbucket…") {
+                                showingAccount = false
+                                model.signInBitbucket(draftAccount.id, forPipeline: false)
                             }
                         }
                         SecureField("Cookie", text: $draftAccount.cookie,
@@ -318,17 +316,6 @@ extension AppView {
         }
         .frame(width: 540, height: model.needsReauth ? 500 : 430)
         .background(AppPalette.canvas)
-        .onAppear { accountSessionName = "" }
-        .sheet(isPresented: $showingAccountLogin) {
-            BitbucketLoginSheet(network: model.bitbucketLoginSession,
-                                initial: draftAccount.id.map { .account($0) } ?? .newAccount) { session, identity, _ in
-                draftAccount.cookie = session.cookie
-                draftAccount.csrfToken = session.csrfToken
-                if draftAccount.name.isEmpty { draftAccount.name = "Bitbucket - \(identity.displayName)" }
-                accountSessionName = identity.displayName
-                return nil
-            }
-        }
     }
 
     private var canSaveAccount: Bool {

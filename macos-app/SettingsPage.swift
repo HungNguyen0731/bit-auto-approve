@@ -79,7 +79,7 @@ extension AppView {
 
     private var accountsSection: some View {
         SectionGroup("Tài khoản Bitbucket",
-                     detail: "Đăng nhập ngay trong app; phiên được lưu tự động. Khi hết hạn, bấm Đăng nhập lại ở đúng tài khoản.",
+                     detail: "Đăng nhập một lần, app tự lưu vào đúng tài khoản theo email. Khi phiên hết hạn, app tự kết nối lại ngầm.",
                      inset: true) {
             if !model.oauthMessage.isEmpty {
                 Label(model.oauthMessage, systemImage: model.oauthConnecting ? "hourglass" : "info.circle")
@@ -89,7 +89,7 @@ extension AppView {
             if model.accounts.isEmpty {
                 EmptyState(symbol: "key.horizontal", title: "Chưa có tài khoản",
                            message: "Đăng nhập Bitbucket để dùng cho job và theo dõi PR.", art: .approval) {
-                    Button("Đăng nhập Bitbucket") { loginBitbucket(.newAccount) }.buttonStyle(.primaryAction)
+                    Button("Đăng nhập Bitbucket") { model.signInBitbucket() }.buttonStyle(.primaryAction)
                 }
             }
             ForEach(model.accounts) { account in
@@ -99,10 +99,13 @@ extension AppView {
                         Button("Kết nối lại") { Task { await model.connectBitbucket(accountId: account.id) } }
                             .disabled(model.oauthConnecting || model.needsReauth)
                     } else if account.authType == "session" {
-                        Button("Đăng nhập lại") { loginBitbucket(.account(account.id)) }
+                        Button("Kết nối lại") { model.reconnectBitbucket(account.id, forPipeline: false) }.disabled(model.bitbucketConnecting)
                     }
                     RowMenu(label: "Thao tác khác với \(account.name)") {
                         if account.credentialSource != "oauth" {
+                            if account.authType == "session" {
+                                Button("Đăng nhập lại từ đầu…") { model.signInBitbucket(account.id, forPipeline: false) }
+                            }
                             Button("Sửa hoặc đổi token…") {
                                 draftAccount = AccountDraft(account); accountError = ""; ownerPassword = ""; showingAccount = true
                             }
@@ -113,19 +116,15 @@ extension AppView {
             }
         } trailing: {
             Menu {
-                Button("Đăng nhập Bitbucket…") { loginBitbucket(.newAccount) }
+                Button("Đăng nhập Bitbucket…") { model.signInBitbucket(forPipeline: false) }
                 Button("Nhập token thủ công…") { newAccount() }
             } label: { MenuLabel("Thêm") }
             .menuStyle(.button).buttonStyle(.quiet).menuIndicator(.hidden).fixedSize()
         }
     }
 
-    private func loginBitbucket(_ destination: SessionDestination) {
-        loginRequest = BitbucketLoginRequest(destination: destination, forPipeline: false)
-    }
-
     private func accountDetail(_ account: Account) -> String {
-        let kind = account.credentialSource == "oauth" ? "Bitbucket OAuth" : (account.username ?? "Bearer")
+        let kind = account.credentialSource == "oauth" ? "Bitbucket OAuth" : (account.username ?? (account.authType == "session" ? "Phiên đăng nhập" : "Bearer"))
         return "\(kind) · \(account.tokenPreview) · \(model.jobs.filter { $0.accountId == account.id }.count) job sử dụng"
     }
 

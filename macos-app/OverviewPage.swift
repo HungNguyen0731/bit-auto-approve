@@ -191,14 +191,14 @@ extension AppView {
         // Without the VPN every Bitbucket call fails; the line above already says why.
         if !prError.isEmpty, model.vpnStatus != .disconnected {
             items.append(Attention(id: "pr-error", symbol: "arrow.triangle.pull", tone: .warning, title: "Chưa đọc được PR từ Bitbucket",
-                                   detail: prError, button: "Đăng nhập lại Bitbucket") {
-                loginRequest = BitbucketLoginRequest(forPipeline: true)
+                                   detail: prError, button: "Kết nối lại Bitbucket") {
+                model.reconnectBitbucket()
             })
         }
         if model.queueState == .needsLogin, prError.isEmpty {
             items.append(Attention(id: "queue-login", symbol: "key", tone: .warning, title: "Hàng đợi triển khai cần đăng nhập Bitbucket",
-                                   detail: "Đăng nhập xong hàng đợi tự chạy tiếp.", button: "Đăng nhập lại Bitbucket") {
-                loginRequest = BitbucketLoginRequest(forPipeline: true)
+                                   detail: "Đăng nhập xong hàng đợi tự chạy tiếp.", button: "Kết nối lại Bitbucket") {
+                model.reconnectBitbucket()
             })
         }
         if !model.unsuccessfulPRs.isEmpty {

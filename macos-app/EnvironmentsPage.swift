@@ -107,8 +107,8 @@ extension AppView {
             Hairline()
             HStack(spacing: Space.s) {
                 // The one filled button only while signing in is what is missing.
-                Button("Đăng nhập Bitbucket…") { loginRequest = BitbucketLoginRequest() }
-                    .buttonStyle(ActionButtonStyle(prominent: !ready))
+                Button(model.bitbucketConnecting ? "Đang kết nối lại…" : "Kết nối lại Bitbucket") { model.reconnectBitbucket() }
+                    .buttonStyle(ActionButtonStyle(prominent: !ready)).disabled(model.bitbucketConnecting)
                 Button { Task { await model.testPipelineConnection(config: model.pipelineConfig) } } label: {
                     HStack(spacing: 6) {
                         if model.pipelineTesting { ProgressView().controlSize(.mini) }
@@ -118,7 +118,8 @@ extension AppView {
                 .disabled(model.pipelineTesting)
                 Spacer()
                 RowMenu(label: "Thao tác khác với pipeline") {
-                    Button("Dán Cookie từ Clipboard…") { loginRequest = BitbucketLoginRequest(pasteFirst: true) }
+                    Button("Đăng nhập lại từ đầu…") { model.signInBitbucket() }
+                    Button("Dán Cookie từ Clipboard") { model.pasteBitbucketSession() }
                     Button("Cấu hình nâng cao…") {
                         draftPipelineConfig = model.pipelineConfig
                         showingPipelineConfig = true
@@ -375,11 +376,11 @@ private struct EnvironmentAlerts: ViewModifier {
                 Button("Hủy", role: .cancel) {}
             } message: { Text($0.message) }
             .alert("Chưa thiết lập xác thực Bitbucket", isPresented: view.$missingCredentialAlert) {
-                Button("Đăng nhập Bitbucket") { view.loginRequest = BitbucketLoginRequest() }
-                Button("Dán từ Clipboard") { view.loginRequest = BitbucketLoginRequest(pasteFirst: true) }
+                Button("Kết nối Bitbucket") { model.reconnectBitbucket() }
+                Button("Dán từ Clipboard") { model.pasteBitbucketSession() }
                 Button("Đóng", role: .cancel) {}
             } message: {
-                Text("Tài khoản chưa có phiên đăng nhập hoặc token. Đăng nhập Bitbucket hoặc dán Cookie trước khi bật, tắt hay restart server.")
+                Text("Tài khoản chưa có phiên đăng nhập hoặc token. Kết nối Bitbucket hoặc dán Cookie trước khi bật, tắt hay restart server.")
             }
             .alert(model.executionAlertResult?.title ?? "Kết quả Pipeline",
                    isPresented: Binding(get: { model.executionAlertResult != nil },

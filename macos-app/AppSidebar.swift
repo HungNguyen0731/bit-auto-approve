@@ -72,7 +72,7 @@ struct AppSidebar: View {
                 case .jobs:
                     Button("Tạo job…") { app.open(.jobs); app.newJob() }.disabled(app.model.restoring)
                 case .settings:
-                    Button("Thêm account Bitbucket…") { app.newAccount() }.disabled(app.model.restoring)
+                    Button("Thêm account Bitbucket…") { app.model.signInBitbucket(forPipeline: false) }.disabled(app.model.restoring)
                     Button("Kiểm tra cập nhật…") { updates.presenting = true; updates.perform(.check) }
                     Button("Mở Town Board") { app.open(.townBoard) }
                 default: EmptyView()
