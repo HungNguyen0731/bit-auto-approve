@@ -3,15 +3,13 @@
 
 function gp_error() { print -u2 -- "GitPulse: $*"; return 1; }
 
-function gp_update_target_allowed() {
-  [[ "$1" == '/Applications/GitPulse.app' ||
-     "$1" == "$HOME/Applications/GitPulse.app" ||
-     "$1" == "$HOME/Applications/Bitbucket PR Approver.app" ]]
-}
+# One copy only: updates always land where the user opens GitPulse from.
+function gp_update_target_allowed() { [[ "$1" == '/Applications/GitPulse.app' ]]; }
 
 function gp_verify_signature() { /usr/bin/codesign --verify --deep --strict "$1"; }
 function gp_copy_bundle() { /usr/bin/ditto "$1" "$2"; }
 function gp_move_bundle() { /bin/mv "$1" "$2"; }
+function gp_open_app() { /usr/bin/open -n "$1"; }
 
 function gp_validate_bundle() {
   local candidate="$1" expected="$2" identifier version
@@ -95,17 +93,30 @@ function gp_update_main() {
     gp_preflight_target "$2"
     return $?
   fi
-  local candidate="${1:-}" target="${2:-}" old_pid="${3:-}" expected="${4:-}"
-  [[ "$#" == 4 && "$old_pid" == <-> ]] && gp_update_target_allowed "$target" || { gp_error 'Unsupported update arguments or target.'; return 1; }
-  gp_validate_bundle "$candidate" "$expected" || return 1
-  gp_preflight_target "$target" || return 1
+  local candidate="${1:-}" target="${2:-}" old_pid="${3:-}" expected="${4:-}" previous="${5:-}" result_file="${6:-}" log='' code=0
+  [[ "$#" == 6 && "$old_pid" == <-> ]] && gp_update_target_allowed "$target" || { gp_error 'Unsupported update arguments or target.'; return 1; }
   for _ in {1..60}; do
     if ! /bin/kill -0 "$old_pid" 2>/dev/null; then break; fi
     /bin/sleep 1
   done
-  if /bin/kill -0 "$old_pid" 2>/dev/null; then gp_error 'Existing application has not exited.'; return 1; fi
-  gp_install_bundle "$candidate" "$target" "$expected" || return 1
-  /usr/bin/open -n "$target"
+  if /bin/kill -0 "$old_pid" 2>/dev/null; then
+    gp_write_result "$result_file" failed "$expected" "$target" 'Existing application has not exited.'
+    return 1
+  fi
+  log="$(gp_install_bundle "$candidate" "$target" "$expected" 2>&1)" || code=$?
+  if (( code )); then
+    gp_write_result "$result_file" failed "$expected" "$target" "$log" || true
+    # The app has already quit: bring back the copy the user was using, with the reason.
+    gp_open_app "$previous" || true
+    return 1
+  fi
+  gp_write_result "$result_file" ok "$expected" "$target" '' || true
+  gp_open_app "$target"
+}
+
+# Read once by the app after it reopens: outcome, version, target, reason.
+function gp_write_result() {
+  /bin/mkdir -p "${1:h}" && print -rl -- "$2" "$3" "$4" "$5" > "$1.tmp" && /bin/mv -f "$1.tmp" "$1"
 }
 
 if [[ "${ZSH_EVAL_CONTEXT:-}" != *:file ]]; then

@@ -23,6 +23,7 @@ struct BitbucketSession: Equatable {
             case .noCsrf: return "Có Cookie nhưng thiếu CSRF (cookie csrftoken hoặc header x-csrftoken). Hãy copy lại toàn bộ cURL."
             case .notSignedIn: return "Bitbucket báo phiên này chưa đăng nhập hoặc đã hết hạn (HTTP 401)."
             case .rateLimited: return "Bitbucket đang giới hạn số request (HTTP 429). Đợi vài phút rồi thử lại."
+            case .rejected(403): return "Bitbucket từ chối (HTTP 403). Kiểm tra VPN/mạng: IP của máy này phải nằm trong whitelist."
             case .rejected(let code): return "Bitbucket từ chối phiên này (HTTP \(code))."
             case .badResponse: return "Bitbucket trả dữ liệu không đọc được khi kiểm tra phiên."
             }

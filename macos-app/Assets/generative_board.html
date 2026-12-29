@@ -3,128 +3,118 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
-<title>Stanford Generative Agents — The Ville 2D Simulation</title>
+<title>GitPulse Town Board</title>
 <style>
-  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
-  body, html { width: 100%; height: 100%; overflow: hidden; background: #1a2a1a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #f8fafc; }
-  #canvas-container { position: relative; width: 100%; height: 100%; overflow: hidden; cursor: grab; background: #162a16; }
+  :root { color-scheme: light dark; --hud: #14264f; --hud-line: #3a5288; --hud-hover: #22386d; --text: #ffffff; --muted: #c4d2f2; --mint: #7cf5c8; }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  body, html { width: 100%; height: 100%; overflow: hidden; background: #14264f; font: 13px -apple-system, system-ui, sans-serif; color: var(--text); }
+  #canvas-container { position: relative; width: 100%; height: 100%; overflow: hidden; cursor: grab; }
   #canvas-container:active { cursor: grabbing; }
-  canvas { display: block; image-rendering: pixelated; }
-  
-  .hud-top {
-    position: absolute; top: 12px; left: 14px; display: flex; flex-wrap: wrap; gap: 8px; z-index: 10; pointer-events: none;
-  }
-  .hud-pill {
-    pointer-events: auto; background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(10px);
-    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 20px; padding: 5px 12px;
-    font-size: 11px; font-weight: 600; display: flex; align-items: center; gap: 6px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-  }
-  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-  .dot-green { background: #10b981; box-shadow: 0 0 6px #10b981; }
-  .dot-red { background: #ef4444; box-shadow: 0 0 6px #ef4444; }
-  .dot-blue { background: #3b82f6; box-shadow: 0 0 6px #3b82f6; }
-  .dot-yellow { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
+  canvas { position: absolute; inset: 0; display: block; image-rendering: pixelated; }
 
-  .sector-jump {
-    pointer-events: auto; background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(10px);
-    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 20px; padding: 4px 10px;
-    font-size: 11px; font-weight: 600; color: #cbd5e1; outline: none; cursor: pointer;
-  }
-  .sector-jump option { background: #0f172a; color: #fff; }
+  .hud, .hud-controls, #inspector { background: var(--hud); border: 1px solid var(--hud-line); border-radius: 12px; position: absolute; z-index: 10; cursor: default; }
+  .hud { top: 16px; left: 20px; right: 20px; min-height: 48px; padding: 7px 8px 7px 16px; display: flex; align-items: center; gap: 24px; }
+  .count { display: flex; align-items: baseline; gap: 6px; color: var(--muted); white-space: nowrap; }
+  .count b { font-size: 17px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+  .count::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--c); align-self: center; }
+  #demo { display: none; padding: 3px 8px; border-radius: 5px; background: #ffd58a; color: #402600; font-weight: 600; white-space: nowrap; }
+  .demo #demo { display: block; }
+  select, button { font: 500 13px -apple-system, system-ui, sans-serif; color: var(--text); background: transparent; border: 0; border-radius: 7px; height: 32px; padding: 0 12px; cursor: pointer; }
+  select { margin-left: auto; background: var(--hud-hover); max-width: 220px; -webkit-appearance: none; appearance: none; }
+  select option { background: #14264f; color: #fff; }
+  button:hover, select:hover { background: #2d4681; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--mint); outline-offset: 1px; }
 
-  .hud-controls {
-    position: absolute; bottom: 16px; right: 16px; display: flex; flex-direction: column; gap: 6px; z-index: 10;
-  }
-  .hud-btn {
-    background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(10px);
-    border: 1px solid rgba(255, 255, 255, 0.15); color: #e2e8f0; border-radius: 8px;
-    width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
-    font-size: 16px; font-weight: bold; cursor: pointer; transition: all 0.15s ease;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-  }
-  .hud-btn:hover { background: #1e293b; color: #fff; border-color: #3b82f6; transform: scale(1.05); }
+  .hud-controls { right: 20px; bottom: 20px; padding: 4px; display: flex; gap: 2px; }
 
-  #inspector {
-    position: absolute; bottom: 16px; left: 16px; width: 360px; max-width: calc(100% - 32px);
-    background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(14px);
-    border: 1px solid rgba(59, 130, 246, 0.4); border-radius: 14px; padding: 14px 16px;
-    font-size: 12px; z-index: 20; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65); display: none;
-  }
-  #inspector .header { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
-  #inspector .profile-img { width: 44px; height: 44px; border-radius: 8px; border: 2px solid #3b82f6; object-fit: cover; background: #1e293b; }
+  #inspector { top: 76px; right: 20px; width: 300px; max-width: calc(100% - 40px); padding: 16px; display: none; }
+  #inspector .header { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+  #inspector .profile-img { width: 44px; height: 44px; border-radius: 9px; object-fit: cover; background: var(--hud-hover); }
   #inspector .title-wrap { flex: 1; min-width: 0; }
-  #inspector .name { font-weight: 700; font-size: 14px; color: #fff; truncate: ellipsis; }
-  #inspector .state-badge { display: inline-block; margin-top: 2px; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 700; }
-  #inspector .info-row { display: flex; justify-content: space-between; margin: 4px 0; color: #94a3b8; font-size: 11px; }
-  #inspector .info-val { color: #f1f5f9; font-weight: 500; text-align: right; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #inspector .bubble-box { margin-top: 8px; background: rgba(30, 41, 59, 0.7); border-radius: 8px; padding: 8px; color: #cbd5e1; font-style: italic; border-left: 3px solid #3b82f6; line-height: 1.4; }
-  #inspector .focus-btn { margin-top: 10px; width: 100%; background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 6px; font-size: 11px; font-weight: 600; cursor: pointer; transition: background 0.15s; }
-  #inspector .focus-btn:hover { background: #1d4ed8; }
+  #inspector .name { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #inspector .state { margin-top: 2px; font-weight: 500; }
+  #inspector .info-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; color: var(--muted); }
+  #inspector .info-val { color: var(--text); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #inspector .note { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--hud-line); color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
+  #inspector button { margin-top: 12px; width: 100%; background: var(--mint); color: #0b2342; font-weight: 600; }
+  #inspector button:hover { background: #a5fadb; }
+  @media (max-width: 860px) { .hud { gap: 14px; } }
 </style>
 </head>
 <body>
 <div id="canvas-container">
-  <canvas id="viewport"></canvas>
+  <canvas id="map" aria-hidden="true"></canvas>
+  <canvas id="viewport" role="img" aria-label="Bản đồ các Worker"></canvas>
 
-  <div class="hud-top">
-    <div class="hud-pill"><span class="dot dot-green"></span> Thành công: <span id="count-success">0</span></div>
-    <div class="hud-pill"><span class="dot dot-blue"></span> Đang chạy: <span id="count-active">0</span></div>
-    <div class="hud-pill"><span class="dot dot-red"></span> Thất bại (OFF): <span id="count-failed">0</span></div>
-    <div class="hud-pill"><span class="dot dot-yellow"></span> Chờ việc / VPN: <span id="count-idle">0</span></div>
-    <select class="sector-jump" id="sector-select" onchange="jumpToSector(this.value)">
-      <option value="">🗺️ Đến địa danh thị trấn...</option>
+  <div class="hud">
+    <div class="count" style="--c:#7cf5c8"><b id="count-success">0</b> Thành công</div>
+    <div class="count" style="--c:#8fb4ff"><b id="count-active">0</b> Đang chạy</div>
+    <div class="count" style="--c:#ff9ba8"><b id="count-failed">0</b> Thất bại</div>
+    <div class="count" style="--c:#ffd58a"><b id="count-idle">0</b> Chờ việc / VPN</div>
+    <div id="demo">Dữ liệu minh họa</div>
+    <select id="sector-select" aria-label="Đến địa danh" onchange="jumpToSector(this.value)">
+      <option value="">Đến địa danh…</option>
     </select>
   </div>
 
   <div class="hud-controls">
-    <button class="hud-btn" id="btn-zoom-in" title="Phóng to">+</button>
-    <button class="hud-btn" id="btn-zoom-out" title="Thu nhỏ">−</button>
-    <button class="hud-btn" id="btn-reset" title="Toàn cảnh thị trấn">⟲</button>
+    <button id="btn-zoom-out" title="Thu nhỏ" aria-label="Thu nhỏ">−</button>
+    <button id="btn-zoom-in" title="Phóng to" aria-label="Phóng to">+</button>
+    <button id="btn-reset" title="Xem toàn cảnh thị trấn">Toàn cảnh</button>
   </div>
 
   <div id="inspector">
     <div class="header">
-      <img id="insp-avatar" class="profile-img" src="" alt="Avatar"/>
+      <img id="insp-avatar" class="profile-img" src="" alt=""/>
       <div class="title-wrap">
-        <div class="name" id="insp-name">Worker Name</div>
-        <span class="state-badge" id="insp-state">STATE</span>
+        <div class="name" id="insp-name"></div>
+        <div class="state" id="insp-state"></div>
       </div>
     </div>
-    <div class="info-row"><span>Mã Worker:</span><span class="info-val" id="insp-id">-</span></div>
-    <div class="info-row"><span>PR / Job:</span><span class="info-val" id="insp-job">-</span></div>
-    <div class="info-row"><span>Vị trí hiện tại:</span><span class="info-val" id="insp-loc">-</span></div>
-    <div class="info-row"><span>Heartbeat:</span><span class="info-val" id="insp-hb">-</span></div>
-    <div class="bubble-box" id="insp-bubble">"..."</div>
-    <button class="focus-btn" id="btn-focus">🎯 Tập trung Camera vào Worker này</button>
+    <div class="info-row"><span>Mã Worker</span><span class="info-val" id="insp-id"></span></div>
+    <div class="info-row"><span>PR / Job</span><span class="info-val" id="insp-job"></span></div>
+    <div class="info-row"><span>Vị trí</span><span class="info-val" id="insp-loc"></span></div>
+    <div class="info-row"><span>Heartbeat</span><span class="info-val" id="insp-hb"></span></div>
+    <div class="note" id="insp-bubble"></div>
+    <button id="btn-focus">Đưa Worker vào giữa</button>
   </div>
 </div>
 
 <script>
 // Authentic Generative Agents The Ville Map (140 tiles x 100 tiles, 32px per tile = 4480 x 3200)
+const HUD_BOTTOM = 68;
 const WORLD_W = 4480;
 const WORLD_H = 3200;
 
 // Authentic sector coordinates derived directly from generative_agents sector_maze.csv
 const SECTORS = [
-  { id: 'hobbs', name: 'Hobbs Cafe', x: 2464, y: 672, color: '#f59e0b', icon: '☕' },
-  { id: 'pub', name: 'The Rose and Crown Pub', x: 1824, y: 704, color: '#ef4444', icon: '🍻' },
-  { id: 'college', name: 'Oak Hill College', x: 3712, y: 832, color: '#8b5cf6', icon: '🏛️' },
-  { id: 'dorm', name: 'Dorm for Oak Hill College', x: 3808, y: 1472, color: '#a855f7', icon: '🛌' },
-  { id: 'park', name: 'Johnson Park', x: 864, y: 1472, color: '#10b981', icon: '⛲' },
-  { id: 'market', name: 'Willows Market & Pharmacy', x: 2688, y: 1504, color: '#06b6d4', icon: '🏪' },
-  { id: 'supply', name: 'Harvey Oak Supply Store', x: 2016, y: 1504, color: '#3b82f6', icon: '📦' },
-  { id: 'lin', name: "Lin Family's House (HQ)", x: 2944, y: 2336, color: '#ec4899', icon: '🏡' },
-  { id: 'moreno', name: "Moreno Family's House", x: 2368, y: 2336, color: '#f97316', icon: '🏠' },
-  { id: 'tamara', name: "Tamara & Carmen's House", x: 1792, y: 2336, color: '#eab308', icon: '🏡' },
-  { id: 'moore', name: "Moore Family's House", x: 1216, y: 2048, color: '#84cc16', icon: '🏠' },
-  { id: 'adam', name: "Adam Smith's House", x: 704, y: 2048, color: '#14b8a6', icon: '🏠' },
-  { id: 'coliving', name: "Artist's Co-Living Space", x: 896, y: 832, color: '#6366f1', icon: '🎨' },
-  { id: 'isabella', name: "Isabella's Apartment", x: 2464, y: 480, color: '#f43f5e', icon: '🏢' },
-  { id: 'arthur', name: "Arthur Burton's Apartment", x: 1824, y: 512, color: '#0284c7', icon: '🏢' },
-  { id: 'carlos', name: "Carlos Gomez's Apartment", x: 3040, y: 576, color: '#d97706', icon: '🏢' },
-  { id: 'giorgio', name: "Giorgio Rossi's Apartment", x: 2816, y: 576, color: '#7c3aed', icon: '🏢' }
+  { id: 'hobbs', name: 'Hobbs Cafe', x: 2464, y: 672 },
+  { id: 'pub', name: 'The Rose and Crown Pub', x: 1824, y: 704 },
+  { id: 'college', name: 'Oak Hill College', x: 3712, y: 832 },
+  { id: 'dorm', name: 'Dorm for Oak Hill College', x: 3808, y: 1472 },
+  { id: 'park', name: 'Johnson Park', x: 864, y: 1472 },
+  { id: 'market', name: 'Willows Market & Pharmacy', x: 2688, y: 1504 },
+  { id: 'supply', name: 'Harvey Oak Supply Store', x: 2016, y: 1504 },
+  { id: 'lin', name: "Lin Family's House (HQ)", x: 2944, y: 2336 },
+  { id: 'moreno', name: "Moreno Family's House", x: 2368, y: 2336 },
+  { id: 'tamara', name: "Tamara & Carmen's House", x: 1792, y: 2336 },
+  { id: 'moore', name: "Moore Family's House", x: 1216, y: 2048 },
+  { id: 'adam', name: "Adam Smith's House", x: 704, y: 2048 },
+  { id: 'coliving', name: "Artist's Co-Living Space", x: 896, y: 832 },
+  { id: 'isabella', name: "Isabella's Apartment", x: 2464, y: 480 },
+  { id: 'arthur', name: "Arthur Burton's Apartment", x: 1824, y: 512 },
+  { id: 'carlos', name: "Carlos Gomez's Apartment", x: 3040, y: 576 },
+  { id: 'giorgio', name: "Giorgio Rossi's Apartment", x: 2816, y: 576 }
 ];
+
+// State shown to people, and its colour on the navy panels.
+const STATES = {
+  SUCCESS_PATROL: { label: 'Thành công', color: '#7cf5c8' },
+  ACTIVE_WORKING: { label: 'Đang chạy', color: '#8fb4ff' },
+  FAILED_OFF: { label: 'Đã dừng do lỗi', color: '#ff9ba8' },
+  PAUSED_VPN: { label: 'Chờ VPN', color: '#ffd58a' },
+  IDLE: { label: 'Chờ việc', color: '#c4d2f2' }
+};
 
 // Generative Agents character personas
 const PERSONAS = [
@@ -150,6 +140,7 @@ function getAssetPath(subpath) {
 }
 
 const mapImage = new Image();
+mapImage.onload = () => invalidate(true);
 mapImage.src = getAssetPath('the_ville.png');
 mapImage.onerror = () => {
   mapImage.src = 'https://raw.githubusercontent.com/joonspk-research/generative_agents/main/cover.png';
@@ -158,6 +149,7 @@ mapImage.onerror = () => {
 const characterSprites = {};
 PERSONAS.forEach((name) => {
   const img = new Image();
+  img.onload = () => invalidate();
   img.src = getAssetPath(`characters/${name}.png`);
   img.onerror = () => {
     img.src = `https://raw.githubusercontent.com/joonspk-research/generative_agents/main/environment/frontend_server/static_dirs/assets/characters/${name}.png`;
@@ -165,13 +157,7 @@ PERSONAS.forEach((name) => {
   characterSprites[name] = img;
 });
 
-const speechBubbleImg = new Image();
-speechBubbleImg.src = getAssetPath('speech_bubble/v3.png');
-speechBubbleImg.onerror = () => {
-  speechBubbleImg.src = 'https://raw.githubusercontent.com/joonspk-research/generative_agents/main/environment/frontend_server/static_dirs/assets/speech_bubble/v3.png';
-};
-
-let canvas, ctx;
+let canvas, ctx, mapCanvas, mapCtx;
 let camera = { x: 0, y: 0, zoom: 0.5 };
 let isDragging = false;
 let startX = 0, startY = 0;
@@ -181,20 +167,26 @@ let selectedAgent = null;
 function init() {
   canvas = document.getElementById('viewport');
   ctx = canvas.getContext('2d');
+  mapCanvas = document.getElementById('map');
+  mapCtx = mapCanvas.getContext('2d');
   resize();
   window.addEventListener('resize', resize);
+  document.addEventListener('visibilitychange', schedule);
+  reducedMotion.addEventListener('change', schedule);
+  darkMode.addEventListener('change', () => invalidate(true));
 
   // Populate sector jump dropdown
   const select = document.getElementById('sector-select');
   SECTORS.forEach(s => {
     const opt = document.createElement('option');
     opt.value = s.id;
-    opt.innerText = `${s.icon} ${s.name}`;
+    opt.innerText = s.name;
     select.appendChild(opt);
   });
 
   const container = document.getElementById('canvas-container');
   container.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.hud, .hud-controls, #inspector')) return;
     isDragging = true;
     startX = e.clientX - camera.x;
     startY = e.clientY - camera.y;
@@ -204,6 +196,7 @@ function init() {
     if (!isDragging) return;
     camera.x = e.clientX - startX;
     camera.y = e.clientY - startY;
+    invalidate(true);
   });
 
   window.addEventListener('mouseup', () => { isDragging = false; });
@@ -215,6 +208,7 @@ function init() {
   }, { passive: false });
 
   container.addEventListener('click', (e) => {
+    if (e.target.closest('.hud, .hud-controls, #inspector')) return;
     const rect = canvas.getBoundingClientRect();
     const mx = (e.clientX - rect.left - camera.x) / camera.zoom;
     const my = (e.clientY - rect.top - camera.y) / camera.zoom;
@@ -222,30 +216,32 @@ function init() {
     let clicked = null;
     for (const a of agents) {
       const dist = Math.hypot(a.x - mx, a.y - my);
-      if (dist < 40) { clicked = a; break; }
+      if (dist < Math.max(40, 24 / camera.zoom)) { clicked = a; break; }
     }
     selectAgent(clicked);
   });
 
-  document.getElementById('btn-zoom-in').onclick = () => zoomAt(1.25, canvas.width / 2, canvas.height / 2);
-  document.getElementById('btn-zoom-out').onclick = () => zoomAt(0.8, canvas.width / 2, canvas.height / 2);
+  document.getElementById('btn-zoom-in').onclick = () => zoomAt(1.25, container.clientWidth / 2, container.clientHeight / 2);
+  document.getElementById('btn-zoom-out').onclick = () => zoomAt(0.8, container.clientWidth / 2, container.clientHeight / 2);
   document.getElementById('btn-reset').onclick = resetCamera;
   document.getElementById('btn-focus').onclick = () => {
     if (selectedAgent) focusOnAgent(selectedAgent);
   };
 
-  updateWithDemoAgents();
   resetCamera();
-  requestAnimationFrame(gameLoop);
+  schedule();
 }
 
 function resize() {
   const container = document.getElementById('canvas-container');
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = container.clientWidth * dpr;
-  canvas.height = container.clientHeight * dpr;
-  canvas.style.width = container.clientWidth + 'px';
-  canvas.style.height = container.clientHeight + 'px';
+  for (const layer of [canvas, mapCanvas]) {
+    layer.width = container.clientWidth * dpr;
+    layer.height = container.clientHeight * dpr;
+    layer.style.width = container.clientWidth + 'px';
+    layer.style.height = container.clientHeight + 'px';
+  }
+  invalidate(true);
 }
 
 function resetCamera() {
@@ -254,6 +250,7 @@ function resetCamera() {
   camera.zoom = Math.max(0.25, Math.min(scale, 1.2));
   camera.x = (container.clientWidth - WORLD_W * camera.zoom) / 2;
   camera.y = (container.clientHeight - WORLD_H * camera.zoom) / 2;
+  invalidate(true);
 }
 
 function zoomAt(factor, clientX, clientY) {
@@ -261,6 +258,7 @@ function zoomAt(factor, clientX, clientY) {
   camera.x = clientX - (clientX - camera.x) * (newZoom / camera.zoom);
   camera.y = clientY - (clientY - camera.y) * (newZoom / camera.zoom);
   camera.zoom = newZoom;
+  invalidate(true);
 }
 
 function jumpToSector(secId) {
@@ -270,6 +268,7 @@ function jumpToSector(secId) {
   camera.zoom = 0.85;
   camera.x = container.clientWidth / 2 - s.x * camera.zoom;
   camera.y = container.clientHeight / 2 - s.y * camera.zoom;
+  invalidate(true);
 }
 
 function focusOnAgent(agent) {
@@ -277,29 +276,21 @@ function focusOnAgent(agent) {
   camera.zoom = 1.0;
   camera.x = container.clientWidth / 2 - agent.x * camera.zoom;
   camera.y = container.clientHeight / 2 - agent.y * camera.zoom;
+  invalidate(true);
 }
 
 function selectAgent(agent) {
   selectedAgent = agent;
+  invalidate();
   const insp = document.getElementById('inspector');
   if (!agent) { insp.style.display = 'none'; return; }
 
   insp.style.display = 'block';
-  document.getElementById('insp-name').innerText = `${agent.persona.replace('_', ' ')} (${agent.name})`;
+  document.getElementById('insp-name').innerText = agent.name;
   const badge = document.getElementById('insp-state');
-  badge.innerText = agent.state;
-  
-  if (agent.state === 'FAILED_OFF') {
-    badge.style.background = '#ef4444'; badge.style.color = '#fff';
-  } else if (agent.state === 'SUCCESS_PATROL') {
-    badge.style.background = '#10b981'; badge.style.color = '#fff';
-  } else if (agent.state === 'ACTIVE_WORKING') {
-    badge.style.background = '#3b82f6'; badge.style.color = '#fff';
-  } else if (agent.state === 'PAUSED_VPN') {
-    badge.style.background = '#f59e0b'; badge.style.color = '#fff';
-  } else {
-    badge.style.background = '#64748b'; badge.style.color = '#fff';
-  }
+  const state = STATES[agent.state] || STATES.IDLE;
+  badge.innerText = state.label;
+  badge.style.color = state.color;
 
   // Profile avatar
   const avatar = document.getElementById('insp-avatar');
@@ -311,11 +302,13 @@ function selectAgent(agent) {
   document.getElementById('insp-id').innerText = agent.id;
   document.getElementById('insp-job').innerText = agent.jobName || 'Không có';
   document.getElementById('insp-loc').innerText = agent.currentLocationName || 'Đang tuần tra thị trấn';
-  document.getElementById('insp-hb').innerText = agent.lastHeartbeat || 'Vừa xong';
-  document.getElementById('insp-bubble').innerText = `"${agent.bubbleText}"`;
+  document.getElementById('insp-hb').innerText = agent.lastHeartbeat || 'Chưa có';
+  document.getElementById('insp-bubble').innerText = agent.bubbleText;
 }
 
 function updateWithDemoAgents() {
+  if (demo) return;
+  setDemo(true);
   agents = [
     {
       id: 'worker-local-01',
@@ -326,7 +319,7 @@ function updateWithDemoAgents() {
       speed: 3.2, canMove: true, dir: 0, frame: 0,
       jobName: 'Auto Approve PR #42 (backend)',
       currentLocationName: 'Hobbs Cafe Pathway',
-      bubbleText: '⚡ Đang đối chiếu rules & duyệt PR #42...',
+      bubbleText: 'Đang đối chiếu rules & duyệt PR #42...',
       lastHeartbeat: 'Vừa xong'
     },
     {
@@ -338,7 +331,7 @@ function updateWithDemoAgents() {
       speed: 2.8, canMove: true, dir: 1, frame: 0,
       jobName: 'Deploy QC PR #39',
       currentLocationName: 'The Rose and Crown Pub',
-      bubbleText: '🎉 Duyệt PR #39 thành công! Tiếp tục hoạt động...',
+      bubbleText: 'Hoàn tất: Deploy QC PR #39',
       lastHeartbeat: '10s trước'
     },
     {
@@ -350,7 +343,7 @@ function updateWithDemoAgents() {
       speed: 0, canMove: false, dir: 0, frame: 0,
       jobName: 'Release v0.3.16 build',
       currentLocationName: 'Harvey Oak Supply Store',
-      bubbleText: '❌ Job thất bại: 429 Rate Limit. Worker dừng (OFF)!',
+      bubbleText: 'Job thất bại: 429 Rate Limit. Worker dừng (OFF)!',
       lastHeartbeat: '1m trước'
     },
     {
@@ -362,7 +355,7 @@ function updateWithDemoAgents() {
       speed: 0, canMove: false, dir: 3, frame: 0,
       jobName: 'Internal PR Approval',
       currentLocationName: 'Johnson Park',
-      bubbleText: '🛡️ Tạm dừng: Mất kết nối VPN công ty...',
+      bubbleText: 'Tạm dừng: Mất kết nối VPN công ty...',
       lastHeartbeat: '30s trước'
     },
     {
@@ -372,13 +365,21 @@ function updateWithDemoAgents() {
       state: 'IDLE',
       x: 3712, y: 832, targetX: 3808, targetY: 1472,
       speed: 1.2, canMove: true, dir: 0, frame: 0,
-      jobName: 'None',
+      jobName: 'Không có',
       currentLocationName: 'Oak Hill College',
-      bubbleText: '💤 Sẵn sàng nhận job PR mới...',
+      bubbleText: 'Sẵn sàng nhận job PR mới...',
       lastHeartbeat: '5s trước'
     }
   ];
   updateHud();
+  schedule();
+}
+
+let demo = false;
+function setDemo(on) {
+  demo = on;
+  document.body.classList.toggle('demo', on);
+  if (on) selectAgent(null);
 }
 
 function updateHud() {
@@ -401,6 +402,7 @@ window.updateWorkers = function(workers, runs) {
     return;
   }
 
+  setDemo(false);
   const updated = [];
   workers.forEach((w, idx) => {
     const existing = agents.find(a => a.id === w.id);
@@ -409,30 +411,30 @@ window.updateWorkers = function(workers, runs) {
     let state = 'IDLE';
     let canMove = true;
     let speed = 1.8;
-    let bubbleText = '💤 Sẵn sàng nhận job...';
-    let jobName = latestRun ? latestRun.jobName : 'None';
+    let bubbleText = 'Sẵn sàng nhận job...';
+    let jobName = latestRun ? latestRun.jobName : 'Không có';
 
     if (w.state === 'PAUSED_VPN') {
       state = 'PAUSED_VPN';
       canMove = false;
       speed = 0;
-      bubbleText = '🛡️ Tạm dừng: Chờ kết nối VPN...';
+      bubbleText = 'Tạm dừng: Chờ kết nối VPN...';
     } else if (w.state === 'OFFLINE' || w.state === 'ERROR' || (latestRun && latestRun.status === 'FAILED')) {
       state = 'FAILED_OFF';
       canMove = false;
       speed = 0;
       const reason = (latestRun && latestRun.failureReason) ? latestRun.failureReason : 'Job gặp lỗi hoặc Worker offline';
-      bubbleText = `❌ Job thất bại: ${reason}`;
+      bubbleText = `Job thất bại: ${reason}`;
     } else if (latestRun && latestRun.status === 'COMPLETED') {
       state = 'SUCCESS_PATROL';
       canMove = true;
       speed = 2.8;
-      bubbleText = `🎉 Duyệt PR ${latestRun.jobName} thành công! Tiếp tục hoạt động...`;
+      bubbleText = `Hoàn tất: ${latestRun.jobName}`;
     } else if (w.activeExecutionId || (latestRun && latestRun.status === 'RUNNING')) {
       state = 'ACTIVE_WORKING';
       canMove = true;
       speed = 3.2;
-      bubbleText = `⚡ Đang chạy duyệt PR: ${jobName}`;
+      bubbleText = `Đang chạy: ${jobName}`;
     }
 
     const persona = PERSONAS[idx % PERSONAS.length];
@@ -444,7 +446,7 @@ window.updateWorkers = function(workers, runs) {
       existing.speed = speed;
       existing.bubbleText = bubbleText;
       existing.jobName = jobName;
-      existing.lastHeartbeat = w.lastHeartbeatAt ? new Date(w.lastHeartbeatAt).toLocaleTimeString() : 'Vừa xong';
+      existing.lastHeartbeat = w.lastHeartbeatAt ? new Date(w.lastHeartbeatAt).toLocaleTimeString('vi-VN') : 'Chưa có';
       updated.push(existing);
     } else {
       updated.push({
@@ -463,7 +465,7 @@ window.updateWorkers = function(workers, runs) {
         jobName: jobName,
         currentLocationName: homeSector.name,
         bubbleText: bubbleText,
-        lastHeartbeat: w.lastHeartbeatAt ? new Date(w.lastHeartbeatAt).toLocaleTimeString() : 'Vừa xong'
+        lastHeartbeat: w.lastHeartbeatAt ? new Date(w.lastHeartbeatAt).toLocaleTimeString('vi-VN') : 'Chưa có'
       });
     }
   });
@@ -472,19 +474,49 @@ window.updateWorkers = function(workers, runs) {
   updateHud();
   if (selectedAgent) {
     const refreshed = agents.find(a => a.id === selectedAgent.id);
-    if (refreshed) selectAgent(refreshed);
+    selectAgent(refreshed || null);
   }
+  schedule();
 };
 
-let tick = 0;
-function gameLoop() {
-  tick++;
-  updatePhysics();
-  render();
-  requestAnimationFrame(gameLoop);
+// Workers walk at 14 frames a second, and only while someone can see them move.
+const FRAME_MS = 1000 / 14;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const darkMode = matchMedia('(prefers-color-scheme: dark)');
+let paused = false, timer = null, lastStep = 0, pending = false, mapDirty = true;
+
+// Called by the app when its window is covered or visible again.
+window.setBoardPaused = function(value) { paused = value; schedule(); };
+
+function canWalk() {
+  return !paused && !document.hidden && !reducedMotion.matches && agents.some(a => a.canMove);
 }
 
-function updatePhysics() {
+function schedule() {
+  invalidate();
+  if (!canWalk()) { clearInterval(timer); timer = null; return; }
+  if (timer) return;
+  lastStep = performance.now();
+  timer = setInterval(() => {
+    const now = performance.now();
+    // Speeds are per 1/60 s; a late frame never makes anyone jump.
+    updatePhysics(Math.min((now - lastStep) / (1000 / 60), 9));
+    lastStep = now;
+    render();
+  }, FRAME_MS);
+}
+
+function invalidate(map = false) {
+  mapDirty = mapDirty || map;
+  if (!ctx) return;
+  // A covered window gets no animation frames, so draw now: the board is ready the moment it is uncovered.
+  if (document.hidden) { render(); return; }
+  if (pending) return;
+  pending = true;
+  requestAnimationFrame(() => { pending = false; render(); });
+}
+
+function updatePhysics(steps) {
   for (const a of agents) {
     if (!a.canMove) continue;
 
@@ -492,15 +524,15 @@ function updatePhysics() {
     const dy = a.targetY - a.y;
     const dist = Math.hypot(dx, dy);
 
-    if (dist < 16) {
+    if (dist < 16 || dist < a.speed * steps) {
       // Pick next waypoint from sectors
       const nextSector = SECTORS[Math.floor(Math.random() * SECTORS.length)];
       a.targetX = nextSector.x + (Math.random() * 100 - 50);
       a.targetY = nextSector.y + (Math.random() * 100 - 50);
       a.currentLocationName = nextSector.name;
     } else {
-      a.x += (dx / dist) * a.speed;
-      a.y += (dy / dist) * a.speed;
+      a.x += (dx / dist) * a.speed * steps;
+      a.y += (dy / dist) * a.speed * steps;
 
       if (Math.abs(dx) > Math.abs(dy)) {
         a.dir = dx > 0 ? 2 : 1; // 2: right, 1: left
@@ -508,183 +540,113 @@ function updatePhysics() {
         a.dir = dy > 0 ? 0 : 3; // 0: down, 3: up
       }
 
-      if (tick % 8 === 0) {
-        a.frame = (a.frame + 1) % 3;
-      }
+      a.stride = (a.stride || 0) + steps;
+      if (a.stride >= 8) { a.stride %= 8; a.frame = (a.frame + 1) % 3; }
     }
   }
 }
 
 function render() {
+  if (mapDirty) { mapDirty = false; drawMap(); }
   const dpr = window.devicePixelRatio || 1;
-  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.scale(dpr, dpr);
-
-  ctx.translate(camera.x, camera.y);
-  ctx.scale(camera.zoom, camera.zoom);
-
-  // 1. Draw The Ville Town Map
-  drawMap();
-
-  // 2. Draw Sector Landmarks
-  drawSectors();
-
-  // 3. Draw Agents
   drawAgents();
-
-  ctx.restore();
 }
 
+// The town and its names only change with the camera, so they have a layer of their own.
 function drawMap() {
-  if (mapImage.complete && mapImage.naturalWidth > 0) {
-    ctx.drawImage(mapImage, 0, 0, WORLD_W, WORLD_H);
-  } else {
-    // Background placeholder while loading
-    ctx.fillStyle = '#224422';
-    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
-    ctx.fillStyle = '#1e3a8a';
-    ctx.font = 'bold 36px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('Đang tải Stanford Smallville Map (4480x3200)...', WORLD_W / 2, WORLD_H / 2);
+  const dpr = window.devicePixelRatio || 1;
+  const c = mapCtx;
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.fillStyle = '#14264f';
+  c.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
+  c.scale(dpr, dpr);
+  if (!mapImage.complete || !mapImage.naturalWidth) {
+    c.fillStyle = '#ffffff';
+    c.font = '500 15px -apple-system, system-ui, sans-serif';
+    c.textAlign = 'center';
+    c.fillText('Đang tải bản đồ…', mapCanvas.width / dpr / 2, mapCanvas.height / dpr / 2);
+    return;
   }
-}
+  c.imageSmoothingEnabled = camera.zoom < 1;
+  c.drawImage(mapImage, camera.x, camera.y, WORLD_W * camera.zoom, WORLD_H * camera.zoom);
+  c.fillStyle = darkMode.matches ? 'rgba(12, 20, 46, 0.42)' : 'rgba(20, 38, 79, 0.10)';
+  c.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
 
-function drawSectors() {
+  // Names keep a readable size at every zoom; one that would cover another waits for a closer look.
+  c.font = '600 12px -apple-system, system-ui, sans-serif';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  const placed = [];
   for (const s of SECTORS) {
-    ctx.save();
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = 3;
-    const w = 220, h = 54;
-    const rx = s.x - w / 2, ry = s.y - 65;
-    
-    ctx.beginPath();
-    ctx.roundRect(rx, ry, w, h, 12);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 15px -apple-system, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`${s.icon} ${s.name}`, s.x, ry + 32);
-    ctx.restore();
+    const x = s.x * camera.zoom + camera.x, y = (s.y - 38) * camera.zoom + camera.y;
+    const w = c.measureText(s.name).width + 16, h = 22;
+    const box = [x - w / 2, y - h / 2, x + w / 2, y + h / 2];
+    if (placed.some(b => box[0] < b[2] + 4 && b[0] < box[2] + 4 && box[1] < b[3] + 4 && b[1] < box[3] + 4)) continue;
+    placed.push(box);
+    c.fillStyle = 'rgba(20, 38, 79, 0.86)';
+    c.beginPath();
+    c.roundRect(box[0], box[1], w, h, 6);
+    c.fill();
+    c.fillStyle = '#ffffff';
+    c.fillText(s.name, x, y + 0.5);
   }
 }
 
 function drawAgents() {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.imageSmoothingEnabled = false;
   for (const a of agents) {
-    ctx.save();
-    ctx.translate(a.x, a.y);
+    const x = Math.round(a.x * camera.zoom + camera.x), y = Math.round(a.y * camera.zoom + camera.y);
+    const size = Math.max(40, 48 * camera.zoom), color = (STATES[a.state] || STATES.IDLE).color;
+    const off = a.state === 'FAILED_OFF';
 
-    // State Aura / Effects
-    if (a.state === 'FAILED_OFF') {
-      // Pulsing red OFF beacon
-      const pulse = 24 + Math.sin(tick * 0.12) * 6;
-      ctx.beginPath();
-      ctx.arc(0, 0, pulse, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.4)';
-      ctx.fill();
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 3;
-      ctx.stroke();
+    // A ring under the feet carries the state; the words above say it.
+    ctx.beginPath();
+    ctx.ellipse(x, y + size * 0.42, size * 0.46, size * 0.2, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(20, 38, 79, 0.55)';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = a === selectedAgent ? 4 : 2.5;
+    ctx.stroke();
 
-      // OFF Badge
-      ctx.fillStyle = '#ef4444';
-      ctx.font = 'bold 14px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('⚠️ OFF', 0, -36);
-    } else if (a.state === 'SUCCESS_PATROL') {
-      // Green celebration aura
-      ctx.beginPath();
-      ctx.arc(0, 0, 24, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.35)';
-      ctx.fill();
-      ctx.strokeStyle = '#10b981';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-
-      // Confetti / Stars
-      const starY = -34 - (tick % 24);
-      ctx.font = '16px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('✨', 12, starY);
-      ctx.fillText('🎉', -12, starY + 6);
-    } else if (a.state === 'ACTIVE_WORKING') {
-      // Blue active working glow
-      const pulse = 22 + Math.sin(tick * 0.15) * 4;
-      ctx.beginPath();
-      ctx.arc(0, 0, pulse, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(59, 130, 246, 0.35)';
-      ctx.fill();
-      ctx.strokeStyle = '#3b82f6';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-    } else if (a.state === 'PAUSED_VPN') {
-      // Yellow shield
-      ctx.beginPath();
-      ctx.arc(0, 0, 24, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.3)';
-      ctx.fill();
-      ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.font = '16px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('🛡️', 0, -34);
-    }
-
-    // Draw Authentic Character Sprite from joonspk-research/generative_agents
     const sprite = characterSprites[a.persona];
-    if (sprite && sprite.complete && sprite.naturalWidth > 0) {
-      if (a.state === 'FAILED_OFF') {
-        ctx.rotate(Math.PI / 2); // Fallen down posture
-        ctx.filter = 'grayscale(100%) brightness(55%)';
-      }
-      // Generative Agents sprite: 96x128 (3 cols of 32, 4 rows of 32)
-      // row 0: down, row 1: left, row 2: right, row 3: up
-      const sx = a.frame * 32;
-      const sy = a.dir * 32;
-      ctx.drawImage(sprite, sx, sy, 32, 32, -24, -24, 48, 48);
-    } else {
-      // Fallback avatar
-      ctx.fillStyle = a.state === 'FAILED_OFF' ? '#64748b' : a.state === 'SUCCESS_PATROL' ? '#10b981' : '#3b82f6';
-      ctx.fillRect(-12, -20, 24, 32);
-    }
-
-    ctx.restore();
-
-    // Name tag & thought bubble
     ctx.save();
-    ctx.translate(a.x, a.y);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 12px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.shadowColor = 'rgba(0,0,0,0.8)';
-    ctx.shadowBlur = 4;
-    ctx.fillText(`${a.persona.replace('_', ' ')} (${a.name})`, 0, 34);
-    ctx.shadowBlur = 0;
-
-    // Thought bubble
-    if (a.bubbleText) {
-      const bText = a.bubbleText.length > 40 ? a.bubbleText.slice(0, 38) + '...' : a.bubbleText;
-      ctx.font = '11px sans-serif';
-      const textWidth = ctx.measureText(bText).width;
-      const bw = textWidth + 18, bh = 24;
-      const bx = -bw / 2, by = -56;
-
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
-      ctx.strokeStyle = a.state === 'FAILED_OFF' ? '#ef4444' : a.state === 'SUCCESS_PATROL' ? '#10b981' : '#3b82f6';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, bw, bh, 8);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#f1f5f9';
-      ctx.fillText(bText, 0, by + 16);
+    ctx.translate(x, y);
+    if (sprite && sprite.complete && sprite.naturalWidth > 0) {
+      if (off) { ctx.rotate(Math.PI / 2); ctx.globalAlpha = 0.6; }
+      // Sheet of 3 steps by 4 directions: down, left, right, up.
+      ctx.drawImage(sprite, a.frame * 32, a.dir * 32, 32, 32, -size / 2, -size / 2, size, size);
+    } else {
+      ctx.fillStyle = color;
+      ctx.fillRect(-10, -16, 20, 32);
     }
     ctx.restore();
+
+    const text = a.bubbleText.length > 44 ? a.bubbleText.slice(0, 43) + '…' : a.bubbleText;
+    ctx.font = '600 12px -apple-system, system-ui, sans-serif';
+    const nameWidth = ctx.measureText(a.name).width;
+    ctx.font = '12px -apple-system, system-ui, sans-serif';
+    const w = Math.max(nameWidth, ctx.measureText(text).width) + 20, h = 42;
+    // Under the feet when the counts bar would cover it, and always inside the window.
+    let top = y - size / 2 - h - 6;
+    if (top < HUD_BOTTOM) top = y + size * 0.62 + 6;
+    const tagX = Math.min(Math.max(x, w / 2 + 8), Math.max(canvas.width / (window.devicePixelRatio || 1) - w / 2 - 8, w / 2 + 8));
+    ctx.fillStyle = '#14264f';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(tagX - w / 2, top, w, h, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fillText(text, tagX, top + 29);
+    ctx.font = '600 12px -apple-system, system-ui, sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(a.name, tagX, top + 13);
   }
 }
 

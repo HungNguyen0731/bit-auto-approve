@@ -10,7 +10,7 @@ import IOKit
 
 // MARK: - Native Git Manager
 
-private struct GitRepository: Identifiable, Codable {
+struct GitRepository: Identifiable, Codable {
     var id: String { path }
     let path: String
     var branch: String
@@ -20,7 +20,7 @@ private struct GitRepository: Identifiable, Codable {
     var behind: Int
 }
 
-private enum GitStatusCategory {
+enum GitStatusCategory {
     case modified
     case added
     case deleted
@@ -83,26 +83,103 @@ private enum GitStatusCategory {
     }
 }
 
-private struct GitStatusBadge: View {
+struct GitStatusBadge: View {
     let status: GitStatusCategory
 
     var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: status.systemImage)
-                .font(.system(size: 10, weight: .bold))
-            Text(status.code)
-                .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-        }
-        .foregroundStyle(status.color)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 2.5)
-        .background(status.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(status.color.opacity(0.35), lineWidth: 0.8))
-        .help(status.label)
+        Text(status.code)
+            .font(.system(size: 11, weight: .bold, design: .monospaced))
+            .foregroundStyle(status.color)
+            .frame(width: 20, height: 20)
+            .background(status.color.opacity(0.13), in: RoundedRectangle(cornerRadius: Radius.key, style: .continuous))
+            .help(status.label)
+            .accessibilityLabel(status.label)
     }
 }
 
-private struct GitFileChange: Identifiable {
+/// Symbol, name and pending count of one Git command.
+private struct GitToolLabel: View {
+    let label: String
+    let icon: String
+    var count = 0
+    var danger = false
+    var compact = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 14, weight: .medium)).foregroundStyle(enabled ? AppPalette.blue : AppPalette.inkMuted)
+            if !compact { Text(label).font(GPType.control).foregroundStyle(enabled ? AppPalette.ink : AppPalette.inkMuted) }
+            if count > 0 {
+                Text("\(count)").font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(AppPalette.onFill)
+                    .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 16)
+                    .background(danger ? AppPalette.dangerFill : AppPalette.accentFill, in: Capsule())
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, compact ? 7 : 8).frame(height: 30)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Heading of a Git dialog: what will happen and to which branch.
+private struct GitSheetHeader: View {
+    let symbol: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.m) {
+            IconTile(symbol: symbol)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(title).font(GPType.inspector).accessibilityAddTraits(.isHeader)
+                Text(detail).font(GPType.meta).foregroundStyle(AppPalette.inkMuted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct GitSectionTitle: View {
+    let title: String
+    let count: Int
+    let collapsed: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: collapsed ? "chevron.right" : "chevron.down").font(.system(size: 9, weight: .bold)).frame(width: 10)
+            Text(title).font(.system(size: 12, weight: .semibold))
+            Text("\(count)").font(GPType.meta).monospacedDigit()
+        }
+        .foregroundStyle(AppPalette.inkMuted)
+        .frame(minHeight: 24)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Selection and hover of a row that is not one single button.
+private struct GitRowFill: ViewModifier {
+    let selected: Bool
+    var radius = Radius.control
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(selected ? AppPalette.selected : hovering ? AppPalette.subtleFill : .clear,
+                        in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .onHover { hovering = $0 }
+            .animation(Motion.hover, value: hovering)
+    }
+}
+
+private extension View {
+    func gitRow(selected: Bool, radius: CGFloat = Radius.control) -> some View { modifier(GitRowFill(selected: selected, radius: radius)) }
+}
+
+struct GitFileChange: Identifiable {
     var id: String { path }
     let path: String
     let index: Character
@@ -137,7 +214,7 @@ private struct GitFileChange: Identifiable {
     }
 }
 
-private struct GitCommit: Identifiable {
+struct GitCommit: Identifiable {
     let id: String
     let parents: [String]
     let refs: String
@@ -146,7 +223,7 @@ private struct GitCommit: Identifiable {
     let message: String
 }
 
-private struct GitSnapshot {
+struct GitSnapshot {
     let repository: GitRepository
     let changes: [GitFileChange]
     let commits: [GitCommit]
@@ -157,13 +234,13 @@ private struct GitSnapshot {
     var remoteBranches: [String] = []
 }
 
-private struct GitCommandError: LocalizedError {
+struct GitCommandError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
 
 // MARK: - Hardware-Bound Secure Vault (Zero-Keychain Prompt Across App Updates)
-private enum AppSecureVault {
+enum AppSecureVault {
     private static var vaultURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = appSupport.appendingPathComponent("GitPulse", isDirectory: true)
@@ -236,7 +313,7 @@ private enum AppSecureVault {
     }
 }
 
-private enum GitKeychainHelper {
+enum GitKeychainHelper {
     static func saveInternetPassword(server: String, account: String, password: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassInternetPassword,
@@ -270,7 +347,7 @@ private enum GitKeychainHelper {
     }
 }
 
-private struct GitAuthError: Identifiable {
+struct GitAuthError: Identifiable {
     let id = UUID()
     let host: String
     let username: String
@@ -279,7 +356,7 @@ private struct GitAuthError: Identifiable {
 }
 
 /// Invoked only on GitManagerModel's serial worker queue. No shell interpolation.
-private enum GitProcessService {
+enum GitProcessService {
     static func run(_ path: String, _ arguments: [String], allowed: Set<Int32> = [0], askpassPassword: String? = nil) throws -> String {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
@@ -462,12 +539,12 @@ private enum GitProcessService {
     }
 }
 
-private enum GitViewMode {
+enum GitViewMode {
     case repositoryBrowser
     case workspace
 }
 
-private final class GitManagerModel: ObservableObject {
+final class GitManagerModel: ObservableObject {
     @Published var root: URL?
     @Published var repositories: [GitRepository] = []
     @Published var excludedPaths: Set<String> = []
@@ -844,14 +921,14 @@ private final class GitManagerModel: ObservableObject {
     }
 }
 
-private struct GitGraphRow {
+struct GitGraphRow {
     let lane: Int
     let before: [String]
     let after: [String]
     let parentLanes: [Int]
 }
 
-private enum GitGraphLayout {
+enum GitGraphLayout {
     static func rows(_ commits: [GitCommit]) -> [GitGraphRow] {
         var lanes: [String] = []
         return commits.map { commit in
@@ -867,7 +944,7 @@ private enum GitGraphLayout {
     }
 }
 
-private struct GitGraphCell: View {
+struct GitGraphCell: View {
     let row: GitGraphRow
     private let colors: [Color] = [AppPalette.blue, AppPalette.amber, AppPalette.purple, AppPalette.mint, AppPalette.teal, Color.pink]
     var body: some View {
@@ -896,7 +973,7 @@ private struct GitGraphCell: View {
     }
 }
 
-private enum GitManagerSheet: Identifiable {
+enum GitManagerSheet: Identifiable {
     case pull, push, fetch, branch, merge, stash, checkoutRemote(String), createPR
     var id: String {
         switch self {
@@ -912,7 +989,7 @@ private enum GitManagerSheet: Identifiable {
     }
 }
 
-private struct BitbucketReviewer: Identifiable, Hashable {
+struct BitbucketReviewer: Identifiable, Hashable {
     var id: String { uuid }
     let uuid: String
     let displayName: String
@@ -934,7 +1011,7 @@ private struct BitbucketReviewer: Identifiable, Hashable {
     }
 }
 
-private struct GitManagerView: View {
+struct GitManagerView: View {
     @ObservedObject var model: GitManagerModel
     @ObservedObject var appModel: AppModel
     @State private var search = ""
@@ -1007,45 +1084,51 @@ private struct GitManagerView: View {
     @State private var createdPRUrl: String? = nil
     @State private var createdPRNumber: String? = nil
     @State private var showingPRSuccessAlert = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
-            navigationTabBar
-            Divider()
+            if model.viewMode == .workspace || !model.openTabs.isEmpty {
+                navigationTabBar
+                Hairline()
+            }
             if model.viewMode == .repositoryBrowser || model.selectedPath == nil {
                 repositoryBrowserView
             } else {
                 workspaceView
             }
-            Divider()
-            statusBar
+            // Before the first folder there is nothing to report; the page itself says what to do.
+            if model.viewMode == .workspace || model.busy || model.root != nil || !model.repositories.isEmpty {
+                Hairline()
+                statusBar
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(model.busy)
-        .alert("Discard working-copy changes?", isPresented: $confirmDiscard) {
-            Button("Cancel", role: .cancel) { discard = nil }
-            Button("Discard", role: .destructive) {
+        .alert("Bỏ thay đổi trong working copy?", isPresented: $confirmDiscard) {
+            Button("Hủy", role: .cancel) { discard = nil }
+            Button("Bỏ thay đổi", role: .destructive) {
                 if let file = discard { model.perform(["restore", "--worktree", "--", file.path]) }
                 discard = nil
             }
-        } message: { Text("This permanently discards unstaged changes to \(discard?.path ?? "the file"). Staged content is preserved. Untracked files cannot be discarded here.") }
-        .alert("Amend the latest commit?", isPresented: $confirmAmend) {
-            Button("Cancel", role: .cancel) {}
-            Button("Amend Commit", role: .destructive) { commit() }
-        } message: { Text("Amend rewrites the current branch's latest commit. Avoid amending commits already shared with others.") }
-        .alert("Exclude repository from list?", isPresented: $confirmExclude) {
-            Button("Cancel", role: .cancel) { repoToExclude = nil }
-            Button("Exclude from List", role: .destructive) {
+        } message: { Text("Thay đổi chưa stage của \(discard?.path ?? "file này") sẽ mất vĩnh viễn. Phần đã stage được giữ lại. File untracked không thể bỏ ở đây.") }
+        .alert("Amend commit mới nhất?", isPresented: $confirmAmend) {
+            Button("Hủy", role: .cancel) {}
+            Button("Amend commit", role: .destructive) { commit() }
+        } message: { Text("Amend ghi đè commit mới nhất của nhánh hiện tại. Tránh amend commit đã chia sẻ với người khác.") }
+        .alert("Ẩn kho mã khỏi danh sách?", isPresented: $confirmExclude) {
+            Button("Hủy", role: .cancel) { repoToExclude = nil }
+            Button("Ẩn khỏi danh sách", role: .destructive) {
                 if let repo = repoToExclude {
                     model.excludeRepository(repo.path)
                 }
                 repoToExclude = nil
             }
         } message: {
-            Text("Exclude '\(repoToExclude.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? "this repository")' from the scanned list?\n\nThis will only hide it from the Git Manager list. No files or git histories will be deleted from your disk.")
+            Text("Ẩn '\(repoToExclude.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? "kho này")' khỏi danh sách đã quét?\n\nThao tác này chỉ ẩn kho trong trang Git. Không có file hay lịch sử Git nào bị xóa khỏi máy.")
         }
         .sheet(item: $activeSheet) { sheet in
-            switch sheet {
+            Group { switch sheet {
             case .pull: pullSheet
             case .push: pushSheet
             case .fetch: fetchSheet
@@ -1054,12 +1137,13 @@ private struct GitManagerView: View {
             case .stash: stashSheet
             case .checkoutRemote(let rb): checkoutRemoteSheet(rb)
             case .createPR: createPRSheet
-            }
+            } }
+            .buttonStyle(.quiet).foregroundStyle(AppPalette.ink).background(AppPalette.canvas)
         }
         .sheet(item: $model.authErrorDetails) { authError in
-            gitAuthSheet(authError)
+            gitAuthSheet(authError).buttonStyle(.quiet).foregroundStyle(AppPalette.ink).background(AppPalette.canvas)
         }
-        .alert("Đã tạo Pull Request thành công! 🎉", isPresented: $showingPRSuccessAlert) {
+        .alert("Đã tạo Pull Request thành công!", isPresented: $showingPRSuccessAlert) {
             if let urlStr = createdPRUrl, let url = URL(string: urlStr) {
                 Button("Mở PR trên Bitbucket") {
                     NSWorkspace.shared.open(url)
@@ -1094,506 +1178,196 @@ private struct GitManagerView: View {
         }
     }
 
+    private func toBrowser() { withAnimation(reduceMotion ? nil : Motion.fade) { model.showBrowser() } }
+
     private var navigationTabBar: some View {
-        HStack(spacing: 4) {
-            // Back arrow button to return to Repositories list
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    model.showBrowser()
-                }
-            } label: {
-                Image(systemName: "arrow.left")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(model.viewMode == .repositoryBrowser ? Color.secondary.opacity(0.4) : AppPalette.blue)
-                    .frame(width: 26, height: 26)
-                    .background(
-                        model.viewMode == .repositoryBrowser
-                            ? Color.clear
-                            : AppPalette.blue.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 6)
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(model.viewMode == .repositoryBrowser)
-            .help("Back to Repositories list")
-            .padding(.leading, 8)
-
-            // Repositories Bookmarks Tab
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    model.showBrowser()
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AppPalette.blue)
-                    Text("Repositories")
-                        .font(.system(size: 11.5, weight: model.viewMode == .repositoryBrowser ? .bold : .medium))
-                    Text("\(model.repositories.count)")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1)
-                        .background(AppPalette.blue.opacity(0.15), in: Capsule())
-                        .foregroundStyle(AppPalette.blue)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    model.viewMode == .repositoryBrowser
-                        ? AppPalette.surface
-                        : Color.secondary.opacity(0.06),
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(model.viewMode == .repositoryBrowser ? AppPalette.blue.opacity(0.45) : Color.clear, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("View discovered repositories list")
-
-            // Open Repository Tabs
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(model.openTabs, id: \.self) { path in
-                        let repo = model.repositories.first(where: { $0.path == path })
-                        let repoName = repo.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? URL(fileURLWithPath: path).lastPathComponent
-                        let isActive = model.viewMode == .workspace && model.selectedPath == path
-                        let isDirty = repo?.dirty ?? false
-
-                        HStack(spacing: 5) {
-                            if isDirty {
-                                Circle()
-                                    .fill(AppPalette.amber)
-                                    .frame(width: 6, height: 6)
-                                    .help("Uncommitted changes")
-                            } else {
-                                Image(systemName: "arrow.triangle.branch")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(isActive ? AppPalette.blue : Color.secondary)
-                            }
-
-                            Text(repoName)
-                                .font(.system(size: 11.5, weight: isActive ? .bold : .medium))
-                                .foregroundStyle(isActive ? .primary : .secondary)
-                                .lineLimit(1)
-
-                            if let branch = repo?.branch {
-                                Text(branch)
-                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(AppPalette.blue)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 3))
-                                    .lineLimit(1)
-                            }
-
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    model.closeTab(path)
-                                }
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundStyle(Color.secondary)
-                                    .frame(width: 14, height: 14)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help("Close \(repoName) tab")
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(
-                            isActive
-                                ? AppPalette.surface
-                                : Color.secondary.opacity(0.06),
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(isActive ? AppPalette.blue.opacity(0.5) : Color.clear, lineWidth: 1)
-                        )
-                        .onTapGesture {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                model.select(path)
-                                model.viewMode = .workspace
-                            }
-                        }
-                    }
-                }
-            }
-
-            // '+' Button (Open another repository into tab)
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    model.showBrowser()
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Color.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 4)
-            .help("Open another repository into a new tab (+)")
-
-            Spacer()
-
-            // Active repository & branch info
-            if model.viewMode == .workspace, let snapshot = model.snapshot {
+        HStack(spacing: Space.xs) {
+            Button { toBrowser() } label: {
                 HStack(spacing: 6) {
-                    Text(URL(fileURLWithPath: snapshot.repository.path).lastPathComponent)
-                        .font(.system(size: 11, weight: .bold))
-                    Text("/")
-                        .foregroundStyle(.secondary)
-                    Text(snapshot.repository.branch)
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(AppPalette.blue)
+                    Text("Kho mã").font(GPType.control)
+                    Text("\(model.repositories.count)").font(GPType.meta).monospacedDigit().foregroundStyle(AppPalette.inkMuted)
                 }
-                .padding(.trailing, 12)
+                .padding(.horizontal, 10).frame(height: 28)
+                .gitRow(selected: model.viewMode == .repositoryBrowser)
+            }
+            .buttonStyle(.plain)
+            .help("Xem các kho mã đã tìm thấy")
+            .accessibilityAddTraits(model.viewMode == .repositoryBrowser ? .isSelected : [])
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.xs) {
+                    ForEach(model.openTabs, id: \.self) { path in repositoryTab(path) }
+                    // Open another repository into a tab
+                    IconButton(label: "Mở kho mã khác trong tab mới", symbol: "plus") { toBrowser() }
+                }
             }
         }
-        .padding(.vertical, 4)
-        .background(Color.secondary.opacity(0.04))
+        .padding(.horizontal, Space.m)
+        .frame(height: 40)
+    }
+
+    private func repositoryTab(_ path: String) -> some View {
+        let repo = model.repositories.first(where: { $0.path == path })
+        let repoName = URL(fileURLWithPath: repo?.path ?? path).lastPathComponent
+        let isActive = model.viewMode == .workspace && model.selectedPath == path
+        let open = {
+            withAnimation(reduceMotion ? nil : Motion.fade) {
+                model.select(path)
+                model.viewMode = .workspace
+            }
+        }
+        return HStack(spacing: 6) {
+            if repo?.dirty ?? false {
+                Image(systemName: "pencil").font(.system(size: 12, weight: .semibold)).foregroundStyle(AppPalette.amber)
+                    .help("Có thay đổi chưa commit").accessibilityLabel("Có thay đổi chưa commit")
+            }
+            Text(repoName).font(.system(size: 13, weight: isActive ? .semibold : .medium)).lineLimit(1)
+            if let branch = repo?.branch {
+                Text(branch).font(GPType.mono).foregroundStyle(AppPalette.inkMuted).lineLimit(1)
+            }
+            Button { withAnimation(reduceMotion ? nil : Motion.fade) { model.closeTab(path) } } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(AppPalette.inkMuted)
+                    .frame(width: 20, height: 20).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Đóng tab \(repoName)").accessibilityLabel("Đóng tab \(repoName)")
+        }
+        .padding(.leading, 10).padding(.trailing, Space.xs).frame(height: 28)
+        .gitRow(selected: isActive)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
+        .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default, open)
     }
 
     private var repositoryBrowserView: some View {
-        VStack(spacing: 0) {
-            // Browser Header
-            HStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "folder.badge.gearshape")
-                        .font(.system(size: 20))
-                        .foregroundStyle(AppPalette.blue)
-                        .padding(8)
-                        .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text("Repositories")
-                                .font(.title3.bold())
-                            Text("\(model.repositories.count) found")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(AppPalette.blue.opacity(0.14), in: Capsule())
-                                .foregroundStyle(AppPalette.blue)
-                        }
-                        Text("Choose folder(s) to scan: select multiple folders to add repositories directly, or one folder to scan all nested repositories")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        let filtered = model.repositories.filter {
+            search.isEmpty ||
+            $0.path.localizedCaseInsensitiveContains(search) ||
+            $0.branch.localizedCaseInsensitiveContains(search)
+        }
+        return VStack(spacing: 0) {
+            if !model.repositories.isEmpty || !model.excludedPaths.isEmpty {
+                FilterBar {
+                    SearchInput(label: "Lọc kho mã", prompt: "Lọc theo tên hoặc nhánh", text: $search).frame(width: 260)
+                    if let root = model.root {
+                        Text(root.path).font(GPType.meta).foregroundStyle(AppPalette.inkMuted).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: 260, alignment: .leading).help(root.path)
                     }
-                }
-
-                Spacer()
-
-                // Filter search field
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("Filter repositories…", text: $search)
-                        .textFieldStyle(.plain)
-                        .font(.caption)
-                    if !search.isEmpty {
-                        Button { search = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
+                } tools: {
+                    if !model.excludedPaths.isEmpty {
+                        Button("Khôi phục \(model.excludedPaths.count) kho đã ẩn") { model.restoreExcludedRepositories() }
                     }
+                    IconButton(label: "Quét lại thư mục đang mở", symbol: "arrow.clockwise") { if let root = model.root { model.scan(root) } }
+                        .disabled(model.root == nil)
+                    if !model.repositories.isEmpty { chooseFolderButton }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.2), lineWidth: 0.8))
-                .frame(width: 220)
-
-                // Choose Folder Button
-                Button {
-                    model.chooseFolder()
-                } label: {
-                    Label("Choose Folder(s)…", systemImage: "folder.badge.plus")
-                        .font(.caption.bold())
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AppPalette.blue)
-                .controlSize(.regular)
-                .help("Select one folder to scan all nested repositories, or select multiple folders to add Git repositories directly")
-
-                // Rescan Button
-                Button {
-                    if let root = model.root { model.scan(root) }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.caption.bold())
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .disabled(model.root == nil)
-                .help("Rescan current workspace folder")
-
-                if !model.excludedPaths.isEmpty {
-                    Button("Restore All (\(model.excludedPaths.count))") {
-                        model.restoreExcludedRepositories()
-                    }
-                    .buttonStyle(.bordered)
-                    .font(.caption)
-                }
+                Hairline()
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(AppPalette.surface.opacity(0.7))
-
-            Divider()
-
-            // Browser Body
-            let filtered = model.repositories.filter {
-                search.isEmpty ||
-                $0.path.localizedCaseInsensitiveContains(search) ||
-                $0.branch.localizedCaseInsensitiveContains(search)
-            }
-
             if model.repositories.isEmpty {
-                VStack(spacing: 12) {
-                    Spacer().frame(height: 60)
-                    Image(systemName: "folder.badge.questionmark")
-                        .font(.system(size: 48))
-                        .foregroundStyle(Color.secondary.opacity(0.6))
-                    Text("No Repositories Discovered")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text("Click 'Choose Folder(s)…' to select one folder to scan all nested repositories, or select multiple folders to add repositories directly.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
-
-                    Button {
-                        model.chooseFolder()
-                    } label: {
-                        Label("Choose Folder(s) to Scan…", systemImage: "folder.badge.plus")
-                            .font(.callout.bold())
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppPalette.blue)
-                    .controlSize(.large)
-                    .padding(.top, 8)
-                    Spacer()
+                EmptyState(symbol: "folder.badge.plus", title: "Chưa có kho mã",
+                           message: "Chọn một thư mục để tìm cả kho lồng nhau, hoặc chọn nhiều thư mục để thêm từng kho.") {
+                    chooseFolderButton
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, 72)
+                Spacer(minLength: 0)
             } else if filtered.isEmpty {
-                VStack(spacing: 10) {
-                    Spacer().frame(height: 60)
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 36))
-                        .foregroundStyle(.secondary)
-                    Text("No repositories match '\(search)'")
-                        .font(.callout.bold())
-                        .foregroundStyle(.secondary)
-                    Button("Clear Filter") { search = "" }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    Spacer()
+                EmptyState(symbol: "magnifyingglass", title: "Không có kho nào khớp “\(search)”", message: "Thử tên khác hoặc xóa bộ lọc.") {
+                    Button("Xóa bộ lọc") { search = "" }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, 72)
+                Spacer(minLength: 0)
             } else {
                 ScrollView {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 320, maximum: 480), spacing: 14)],
-                        spacing: 14
-                    ) {
+                    LazyVStack(spacing: 0) {
                         ForEach(filtered) { repo in
-                            repoBrowserCard(repo)
+                            repoBrowserRow(repo)
+                            if repo.id != filtered.last?.id { RowDivider(inset: 52) }
                         }
                     }
-                    .padding(16)
+                    .padding(.horizontal, Space.m).padding(.vertical, Space.s)
                 }
             }
         }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    private func repoBrowserCard(_ repo: GitRepository) -> some View {
+    private var chooseFolderButton: some View {
+        Button { model.chooseFolder() } label: { Label("Chọn thư mục…", systemImage: "folder.badge.plus") }
+            .buttonStyle(.primaryAction)
+            .help("Chọn một thư mục để quét mọi kho lồng nhau, hoặc chọn nhiều thư mục để thêm thẳng từng kho Git")
+    }
+
+    private func aheadBehind(_ repo: GitRepository) -> some View {
+        HStack(spacing: Space.s) {
+            if repo.ahead > 0 {
+                Text("↑\(repo.ahead)").foregroundStyle(AppPalette.mint).help("\(repo.ahead) commit chưa push")
+                    .accessibilityLabel("\(repo.ahead) commit chưa push")
+            }
+            if repo.behind > 0 {
+                Text("↓\(repo.behind)").foregroundStyle(AppPalette.amber).help("\(repo.behind) commit chưa pull")
+                    .accessibilityLabel("\(repo.behind) commit chưa pull")
+            }
+        }
+        .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+    }
+
+    private func repoBrowserRow(_ repo: GitRepository) -> some View {
         let repoName = URL(fileURLWithPath: repo.path).lastPathComponent
         let isTabOpen = model.openTabs.contains(repo.path)
+        let open = { withAnimation(reduceMotion ? nil : Motion.fade) { model.openTab(repo.path) } }
 
-        return VStack(alignment: .leading, spacing: 10) {
-            // Header Row: Folder icon, Name, Status Pill
-            HStack(spacing: 8) {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(AppPalette.blue)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(repoName)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    Text(relative(repo.path))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                Spacer()
-
-                // Status Badge (Clean vs Modified)
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(repo.dirty ? AppPalette.amber : AppPalette.mint)
-                        .frame(width: 6, height: 6)
-                    Text(repo.dirty ? "Modified" : "Clean")
-                        .font(.system(size: 10, weight: .bold))
-                }
-                .foregroundStyle(repo.dirty ? AppPalette.amber : AppPalette.mint)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    (repo.dirty ? AppPalette.amber : AppPalette.mint).opacity(0.12),
-                    in: Capsule()
-                )
-            }
-
-            Divider()
-
-            // Branch & Ahead/Behind Info
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.caption2)
-                    Text(repo.branch)
-                        .font(.caption.bold())
-                        .lineLimit(1)
-                }
-                .foregroundStyle(AppPalette.blue)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(AppPalette.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
-
-                if repo.ahead > 0 || repo.behind > 0 {
-                    HStack(spacing: 5) {
-                        if repo.ahead > 0 {
-                            Text("↑\(repo.ahead)")
-                                .font(.caption2.bold().monospacedDigit())
-                                .foregroundStyle(AppPalette.mint)
-                        }
-                        if repo.behind > 0 {
-                            Text("↓\(repo.behind)")
-                                .font(.caption2.bold().monospacedDigit())
-                                .foregroundStyle(AppPalette.amber)
-                        }
+        return HStack(spacing: Space.m) {
+            IconTile(symbol: "folder.fill")
+            ShareColumns(shares: [46, 28, 26], spacing: Space.l) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    HStack(spacing: Space.s) {
+                        Text(repoName).font(GPType.row).lineLimit(1)
+                        if isTabOpen { Text("đang mở").font(GPType.meta).foregroundStyle(AppPalette.blue) }
                     }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                    Text(repo.summary.isEmpty ? relative(repo.path) : "\(relative(repo.path)) · \(repo.summary)")
+                        .font(GPType.meta).foregroundStyle(AppPalette.inkMuted).lineLimit(1).truncationMode(.middle)
+                        .help(repo.path)
                 }
-
-                if isTabOpen {
-                    Text("Tab Open")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(AppPalette.mint)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(AppPalette.mint.opacity(0.14), in: Capsule())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Label(repo.branch, systemImage: "arrow.triangle.branch")
+                    .font(GPType.mono).lineLimit(1).truncationMode(.middle).help(repo.branch)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: Space.m) {
+                    StateLabel(repo.dirty ? "Có thay đổi" : "Sạch", tone: repo.dirty ? .warning : .success,
+                               symbol: repo.dirty ? "pencil" : "checkmark")
+                    aheadBehind(repo)
                 }
-
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            // Summary of last commit
-            if !repo.summary.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "quote.bubble")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(repo.summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            // Action Buttons
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        model.openTab(repo.path)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.right.circle.fill")
-                        Text("Open Workspace")
-                            .fontWeight(.bold)
-                    }
-                    .font(.caption)
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AppPalette.blue)
-                .controlSize(.small)
-
-                Button {
+            HStack(spacing: Space.xxs) {
+                Button("Mở", action: open).buttonStyle(.quiet).controlSize(.small).help("Mở kho trong tab").padding(.trailing, Space.xs)
+                IconButton(label: "Hiện trong Finder", symbol: "folder") {
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: repo.path)
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.caption)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Show in Finder")
-
-                Button {
+                IconButton(label: "Mở Terminal", symbol: "terminal") {
                     let process = Process()
                     process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
                     process.arguments = ["-a", "Terminal", repo.path]
                     try? process.run()
-                } label: {
-                    Image(systemName: "terminal")
-                        .font(.caption)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Open Terminal")
-
-                Button {
+                IconButton(label: "Ẩn khỏi danh sách", symbol: "eye.slash") {
                     repoToExclude = repo
                     confirmExclude = true
-                } label: {
-                    Image(systemName: "eye.slash")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Exclude from list")
             }
         }
-        .padding(12)
-        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(isTabOpen ? AppPalette.blue.opacity(0.5) : Color.secondary.opacity(0.18), lineWidth: isTabOpen ? 1.5 : 1)
-        )
-        .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
-        .contentShape(RoundedRectangle(cornerRadius: 10))
-        .onTapGesture(count: 2) {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                model.openTab(repo.path)
-            }
-        }
+        .padding(.horizontal, Space.s)
+        .frame(minHeight: 56)
+        .gitRow(selected: false, radius: Radius.selection)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2, perform: open)
     }
 
     private var workspaceView: some View {
         VStack(spacing: 0) {
             toolbar
-            Divider()
+            Hairline()
             HSplitView {
                 if !isRepoListCollapsed && !isDiffMaximized {
                     repositoryList
@@ -1614,61 +1388,75 @@ private struct GitManagerView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 8) {
-            // Panel toggles & Workspace Folder picker
-            HStack(spacing: 4) {
-                Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        if isDiffMaximized { isDiffMaximized = false }
-                        isRepoListCollapsed.toggle()
-                    }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 13))
-                        .foregroundStyle(isRepoListCollapsed ? Color.secondary : AppPalette.blue)
-                        .padding(5)
-                        .background(isRepoListCollapsed ? Color.clear : AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help(isRepoListCollapsed ? "Show Repositories Sidebar (⌘1)" : "Collapse Repositories Sidebar (⌘1)")
-                .keyboardShortcut("1", modifiers: .command)
+        HStack(spacing: Space.xs) {
+            paneToggle("sidebar.left", on: !isRepoListCollapsed, label: isRepoListCollapsed ? "Hiện cột nhánh (⌘1)" : "Ẩn cột nhánh (⌘1)") {
+                if isDiffMaximized { isDiffMaximized = false }
+                isRepoListCollapsed.toggle()
+            }
+            .keyboardShortcut("1", modifiers: .command)
+            IconButton(label: "Chọn thư mục khác", symbol: "folder.badge.plus") { model.chooseFolder() }
+            Divider().frame(height: 18).padding(.horizontal, Space.xs)
 
-                Button {
-                    model.chooseFolder()
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.secondary)
-                        .padding(5)
+            // Names beside the symbols when they fit, symbols alone otherwise.
+            ViewThatFits(in: .horizontal) {
+                gitActions(compact: false)
+                ScrollView(.horizontal, showsIndicators: false) { gitActions(compact: true) }
+            }
+            Spacer(minLength: Space.s)
+
+            HStack(spacing: Space.xxs) {
+                if let snapshot = model.snapshot {
+                    repositoryBranchMenu(snapshot).padding(.trailing, Space.xs)
                 }
-                .buttonStyle(.plain)
-                .help("Open Workspace Folder")
+                Group {
+                    IconButton(label: "Mở kho trên web", symbol: "globe") { viewRemote() }
+                    IconButton(label: "Hiện kho trong Finder", symbol: "folder") { showInFinder() }
+                    IconButton(label: "Mở Terminal tại kho", symbol: "terminal") { openTerminal() }
+                    IconButton(label: "Tải lại trạng thái kho", symbol: "arrow.clockwise") { model.refresh() }
+                }
+                .disabled(model.selectedPath == nil)
+                paneToggle("sidebar.right", on: !isDiffCollapsed, label: "Hiện hoặc ẩn khung Diff (⌘3)") {
+                    if isDiffMaximized { isDiffMaximized = false }
+                    isDiffCollapsed.toggle()
+                }
             }
             .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+        }
+        .padding(.horizontal, Space.m)
+        .frame(height: 44)
+    }
 
-            Divider().frame(height: 24).padding(.horizontal, 2)
+    private func paneToggle(_ symbol: String, on: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button { withAnimation(reduceMotion ? nil : Motion.sidebar, action) } label: {
+            Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                .foregroundStyle(on ? AppPalette.blue : AppPalette.inkMuted)
+                .frame(width: 30, height: 30)
+                .gitRow(selected: on)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(label).accessibilityLabel(label)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
 
+    private func gitActions(compact: Bool) -> some View {
             // Primary Git Action Group (SourceTree Style)
             let stagedCount = model.snapshot?.changes.filter { $0.staged }.count ?? 0
             let behindCount = model.snapshot?.repository.behind ?? 0
             let aheadCount = model.snapshot?.repository.ahead ?? 0
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+            return Group {
+                HStack(spacing: Space.xxs) {
                     // Commit
                     Button {
                         mode = 0
                     } label: {
-                        sourceTreeToolbarItem(
-                            label: "Commit",
-                            icon: "plus.circle",
-                            count: stagedCount,
-                            badgeColor: AppPalette.blue
-                        )
+                        GitToolLabel(label: "Commit", icon: "plus.circle", count: stagedCount, compact: compact)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowButtonStyle(radius: Radius.control))
                     .disabled(model.selectedPath == nil)
-                    .help("Review and commit staged changes")
+                    .help("Xem và commit các thay đổi đã stage")
 
                     // Pull - opens SourceTree Pull Dialog
                     Button {
@@ -1676,45 +1464,32 @@ private struct GitManagerView: View {
                         pullRemote = model.snapshot?.remotes.first ?? "origin"
                         activeSheet = .pull
                     } label: {
-                        sourceTreeToolbarItem(
-                            label: "Pull",
-                            icon: "arrow.down.circle",
-                            count: behindCount,
-                            badgeColor: .red
-                        )
+                        GitToolLabel(label: "Pull", icon: "arrow.down.circle", count: behindCount, danger: true, compact: compact)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowButtonStyle(radius: Radius.control))
                     .disabled(model.selectedPath == nil)
-                    .help("Pull commits from remote repository")
+                    .help("Pull commit từ remote")
 
                     // Push - opens SourceTree Push Dialog
                     Button {
                         pushRemote = model.snapshot?.remotes.first ?? "origin"
                         activeSheet = .push
                     } label: {
-                        sourceTreeToolbarItem(
-                            label: "Push",
-                            icon: "arrow.up.circle",
-                            count: aheadCount,
-                            badgeColor: AppPalette.blue
-                        )
+                        GitToolLabel(label: "Push", icon: "arrow.up.circle", count: aheadCount, compact: compact)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowButtonStyle(radius: Radius.control))
                     .disabled(model.selectedPath == nil)
-                    .help("Push local commits to remote")
+                    .help("Push commit local lên remote")
 
                     // Fetch - opens SourceTree Fetch Dialog
                     Button {
                         activeSheet = .fetch
                     } label: {
-                        sourceTreeToolbarItem(
-                            label: "Fetch",
-                            icon: "arrow.down.circle.dotted"
-                        )
+                        GitToolLabel(label: "Fetch", icon: "arrow.down.circle.dotted", compact: compact)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowButtonStyle(radius: Radius.control))
                     .disabled(model.selectedPath == nil)
-                    .help("Fetch all remote changes")
+                    .help("Fetch thay đổi từ remote")
 
                     // Branch - opens SourceTree Branch Dialog
                     Button {
@@ -1723,14 +1498,11 @@ private struct GitManagerView: View {
                         checkoutTargetBranch = (model.snapshot?.branches ?? []).first(where: { $0 != current }) ?? current
                         activeSheet = .branch
                     } label: {
-                        sourceTreeToolbarItem(
-                            label: "Branch",
-                            icon: "arrow.triangle.branch"
-                        )
+                        GitToolLabel(label: "Branch", icon: "arrow.triangle.branch", compact: compact)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowButtonStyle(radius: Radius.control))
                     .disabled(model.selectedPath == nil)
-                    .help("Branch management (Create and Checkout)")
+                    .help("Tạo và checkout nhánh")
 
                     // Merge - opens SourceTree Merge Dialog
                     Button {
@@ -1738,28 +1510,22 @@ private struct GitManagerView: View {
                         mergeTargetBranch = (model.snapshot?.branches ?? []).first(where: { $0 != current }) ?? ""
                         activeSheet = .merge
                     } label: {
-                        sourceTreeToolbarItem(
-                            label: "Merge",
-                            icon: "arrow.triangle.merge"
-                        )
+                        GitToolLabel(label: "Merge", icon: "arrow.triangle.merge", compact: compact)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowButtonStyle(radius: Radius.control))
                     .disabled(model.selectedPath == nil)
-                    .help("Merge another branch into current branch")
+                    .help("Merge nhánh khác vào nhánh hiện tại")
 
                     // Stash - opens SourceTree Stash Dialog
                     Button {
                         stashMessageInput = ""
                         activeSheet = .stash
                     } label: {
-                        sourceTreeToolbarItem(
-                            label: "Stash",
-                            icon: "archivebox"
-                        )
+                        GitToolLabel(label: "Stash", icon: "archivebox", compact: compact)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowButtonStyle(radius: Radius.control))
                     .disabled(model.selectedPath == nil)
-                    .help("Stash management")
+                    .help("Quản lý stash")
 
                     // Tạo PR (Create Pull Request to dev, qc, uat directly via Bitbucket API)
                     Menu {
@@ -1787,153 +1553,31 @@ private struct GitManagerView: View {
                             Label("Tùy chỉnh tiêu đề & nhánh khác…", systemImage: "slider.horizontal.3")
                         }
                     } label: {
-                        sourceTreeToolbarItem(
-                            label: isCreatingPR ? "Đang tạo…" : "Tạo PR",
-                            icon: isCreatingPR ? "arrow.triangle.2.circlepath" : "arrow.triangle.pull"
-                        )
+                        GitToolLabel(label: isCreatingPR ? "Đang tạo…" : "Tạo PR", icon: isCreatingPR ? "arrow.triangle.2.circlepath" : "arrow.triangle.pull", compact: compact)
                     } primaryAction: {
                         openCreatePRDialog(defaultTarget: "dev")
                     }
                     .menuStyle(.borderlessButton)
+                    .fixedSize()
                     .disabled(model.selectedPath == nil || isCreatingPR)
                     .help("Tạo Pull Request trực tiếp qua Bitbucket API vào dev, qc hoặc uat")
                 }
                 .padding(.vertical, 2)
             }
 
-            Spacer(minLength: 12)
-
-            // Right Group: Repository & Branch Menu, View Remote, Show in Finder, Terminal, Panel Toggles
-            HStack(spacing: 5) {
-                if let snapshot = model.snapshot {
-                    repositoryBranchMenu(snapshot)
-                    Divider().frame(height: 24).padding(.horizontal, 2)
-                }
-
-                // View Remote
-                Button {
-                    viewRemote()
-                } label: {
-                    sourceTreeToolbarItem(label: "View Remote", icon: "globe")
-                }
-                .buttonStyle(.plain)
-                .disabled(model.selectedPath == nil)
-                .help("Open repository remote in browser")
-
-                // Show in Finder
-                Button {
-                    showInFinder()
-                } label: {
-                    sourceTreeToolbarItem(label: "Show in Finder", icon: "macwindow")
-                }
-                .buttonStyle(.plain)
-                .disabled(model.selectedPath == nil)
-                .help("Reveal repository in macOS Finder")
-
-                // Terminal
-                Button {
-                    openTerminal()
-                } label: {
-                    sourceTreeToolbarItem(label: "Terminal", icon: "terminal")
-                }
-                .buttonStyle(.plain)
-                .disabled(model.selectedPath == nil)
-                .help("Open Terminal in repository path")
-
-                Divider().frame(height: 24).padding(.horizontal, 2)
-
-                Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        if isDiffMaximized { isDiffMaximized = false }
-                        isDiffCollapsed.toggle()
-                    }
-                } label: {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 13))
-                        .foregroundStyle(isDiffCollapsed ? Color.secondary : AppPalette.blue)
-                        .padding(5)
-                        .background(isDiffCollapsed ? Color.clear : AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help("Toggle Diff Panel (⌘3)")
-
-                Button {
-                    model.refresh()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.secondary)
-                        .padding(5)
-                }
-                .buttonStyle(.plain)
-                .disabled(model.selectedPath == nil)
-                .help("Refresh repository status")
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .layoutPriority(1)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
-    private func sourceTreeToolbarItem(
-        label: String,
-        icon: String,
-        count: Int = 0,
-        badgeColor: Color = AppPalette.blue
-    ) -> some View {
-        VStack(spacing: 2) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .regular))
-                    .frame(width: 24, height: 22)
-                    .foregroundStyle(Color.primary.opacity(0.85))
-
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 1)
-                        .background(badgeColor, in: Capsule())
-                        .offset(x: 8, y: -4)
-                }
-            }
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(Color.secondary)
-        }
-        .frame(minWidth: 46, minHeight: 44)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 2)
-        .background(Color.primary.opacity(0.001))
-        .contentShape(Rectangle())
     }
 
     // MARK: - SourceTree Dialog Sheets
 
     private var pullSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.down.circle")
-                    .font(.title2)
-                    .foregroundStyle(AppPalette.blue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Pull from repository")
-                        .font(.headline)
-                    Text("Fetch and integrate commits into current branch '\(model.snapshot?.repository.branch ?? "")'")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
+            GitSheetHeader(symbol: "arrow.down.circle", title: "Pull từ remote", detail: "Lấy và gộp commit vào nhánh hiện tại '\(model.snapshot?.repository.branch ?? "")'")
 
-            Divider()
+            Hairline()
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("Pull from remote:")
-                    .font(.caption.bold())
+                Text("Remote")
+                    .font(.system(size: 12, weight: .semibold))
                 Picker("", selection: $pullRemote) {
                     if let remotes = model.snapshot?.remotes, !remotes.isEmpty {
                         ForEach(remotes, id: \.self) { r in Text(r).tag(r) }
@@ -1944,8 +1588,8 @@ private struct GitManagerView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
 
-                Text("Remote branch to pull:")
-                    .font(.caption.bold())
+                Text("Nhánh remote")
+                    .font(.system(size: 12, weight: .semibold))
 
                 let current = model.snapshot?.repository.branch ?? "main"
                 let candidates: [String] = (model.snapshot?.remoteBranches ?? []).compactMap { rb in
@@ -1955,7 +1599,7 @@ private struct GitManagerView: View {
                 }
 
                 Picker("", selection: $pullBranch) {
-                    Text("\(current) (Current branch)").tag(current)
+                    Text("\(current) (nhánh hiện tại)").tag(current)
                     ForEach(candidates.filter { $0 != current }, id: \.self) { b in
                         Text(b).tag(b)
                     }
@@ -1963,15 +1607,15 @@ private struct GitManagerView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
 
-                Toggle("Rebase instead of merge (--rebase)", isOn: $pullRebase)
-                    .font(.caption)
+                Toggle("Rebase thay vì merge (--rebase)", isOn: $pullRebase)
+                    .font(GPType.meta)
             }
 
-            Divider()
+            Hairline()
 
             HStack {
                 Spacer()
-                Button("Cancel") { activeSheet = nil }
+                Button("Hủy") { activeSheet = nil }
                     .keyboardShortcut(.cancelAction)
 
                 Button("Pull") {
@@ -1982,7 +1626,7 @@ private struct GitManagerView: View {
                     model.perform(args)
                     activeSheet = nil
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primaryAction)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -2002,54 +1646,53 @@ private struct GitManagerView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 ZStack {
-                    Circle().fill(Color.orange.opacity(0.15)).frame(width: 44, height: 44)
-                    Image(systemName: "key.fill").font(.system(size: 22)).foregroundStyle(.orange)
+                    Circle().fill(AppPalette.warningWash).frame(width: 44, height: 44)
+                    Image(systemName: "key.fill").font(.system(size: 22)).foregroundStyle(AppPalette.amber)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Xác thực Git Bitbucket").font(.title3.bold())
+                    Text("Xác thực Git Bitbucket").font(GPType.inspector)
                     Text("Git cần App Password để push / pull với \(auth.host)")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
                 }
                 Spacer()
             }
 
-            Divider()
+            Hairline()
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("Tài khoản Bitbucket:")
-                        .font(.caption.bold())
+                        .font(.system(size: 12, weight: .semibold))
                         .frame(width: 140, alignment: .leading)
                     Text(auth.username)
-                        .font(.subheadline.monospaced().bold())
+                        .font(GPType.mono.weight(.semibold))
                         .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control))
                 }
 
                 HStack {
                     Text("App Password:")
-                        .font(.caption.bold())
+                        .font(.system(size: 12, weight: .semibold))
                         .frame(width: 140, alignment: .leading)
-                    SecureField("Nhập Bitbucket App Password...", text: $inputAuthPassword)
-                        .textFieldStyle(.roundedBorder)
+                    TextInput(label: "App Password", prompt: "Nhập Bitbucket App Password...", secure: true, text: $inputAuthPassword)
                 }
 
                 Toggle("Lưu mật khẩu vào macOS Keychain (Tự động đăng nhập lần sau)", isOn: $rememberAuthInKeychain)
-                    .font(.caption)
+                    .font(GPType.meta)
                     .toggleStyle(.checkbox)
                     .padding(.top, 4)
             }
             .padding(14)
             .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppPalette.hairline, lineWidth: 1))
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 4) {
                     Image(systemName: "info.circle.fill").foregroundStyle(AppPalette.blue)
-                    Text("Lưu ý về mật khẩu Bitbucket Git:").font(.caption.bold())
+                    Text("Lưu ý về mật khẩu Bitbucket Git:").font(.system(size: 12, weight: .semibold))
                 }
                 Text("Bitbucket Cloud yêu cầu sử dụng **App Password** thay cho mật khẩu đăng nhập thông thường khi làm việc với Git qua HTTPS.")
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
 
                 if let url = URL(string: "https://bitbucket.org/account/settings/app-passwords/") {
                     Button {
@@ -2059,7 +1702,7 @@ private struct GitManagerView: View {
                             Text("Tạo App Password trên Bitbucket (Quyền Repositories Read/Write)")
                             Image(systemName: "arrow.up.right.square")
                         }
-                        .font(.caption.bold())
+                        .font(.system(size: 12, weight: .semibold))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(AppPalette.blue)
@@ -2068,9 +1711,9 @@ private struct GitManagerView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppPalette.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control))
 
-            Divider()
+            Hairline()
 
             HStack {
                 Button("Hủy") {
@@ -2090,11 +1733,10 @@ private struct GitManagerView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up.circle.fill")
                         Text("Lưu & Push ngay")
-                            .bold()
+                            .fontWeight(.semibold)
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppPalette.blue)
+                .buttonStyle(.primaryAction)
                 .keyboardShortcut(.defaultAction)
                 .disabled(inputAuthPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -2105,25 +1747,13 @@ private struct GitManagerView: View {
 
     private var pushSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.up.circle")
-                    .font(.title2)
-                    .foregroundStyle(AppPalette.blue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Push to repository")
-                        .font(.headline)
-                    Text("Push local commits to remote tracking branch")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
+            GitSheetHeader(symbol: "arrow.up.circle", title: "Push lên remote", detail: "Đẩy commit local lên nhánh tracking trên remote")
 
-            Divider()
+            Hairline()
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("Push to remote:")
-                    .font(.caption.bold())
+                Text("Remote")
+                    .font(.system(size: 12, weight: .semibold))
                 Picker("", selection: $pushRemote) {
                     if let remotes = model.snapshot?.remotes, !remotes.isEmpty {
                         ForEach(remotes, id: \.self) { r in Text(r).tag(r) }
@@ -2134,34 +1764,34 @@ private struct GitManagerView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
 
-                Text("Local & Remote branch:")
-                    .font(.caption.bold())
+                Text("Nhánh local và remote")
+                    .font(.system(size: 12, weight: .semibold))
                 let current = model.snapshot?.repository.branch ?? "main"
                 HStack {
                     Text(current)
-                        .font(.caption.monospaced().bold())
+                        .font(GPType.mono)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                        .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control))
                     Image(systemName: "arrow.right")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(GPType.meta)
+                        .foregroundStyle(AppPalette.inkMuted)
                     Text("\(pushRemote)/\(current)")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
+                        .font(GPType.mono)
+                        .foregroundStyle(AppPalette.inkMuted)
                 }
 
                 Toggle("Force push (--force-with-lease)", isOn: $pushForce)
-                    .font(.caption)
-                Toggle("Push all tags (--tags)", isOn: $pushTags)
-                    .font(.caption)
+                    .font(GPType.meta)
+                Toggle("Push mọi tag (--tags)", isOn: $pushTags)
+                    .font(GPType.meta)
             }
 
-            Divider()
+            Hairline()
 
             HStack {
                 Spacer()
-                Button("Cancel") { activeSheet = nil }
+                Button("Hủy") { activeSheet = nil }
                     .keyboardShortcut(.cancelAction)
 
                 Button("Push") {
@@ -2173,7 +1803,7 @@ private struct GitManagerView: View {
                     model.perform(args)
                     activeSheet = nil
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primaryAction)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -2188,29 +1818,17 @@ private struct GitManagerView: View {
 
     private var fetchSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.down.circle.dotted")
-                    .font(.title2)
-                    .foregroundStyle(AppPalette.blue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Fetch from repository")
-                        .font(.headline)
-                    Text("Download remote references and commits without merging")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
+            GitSheetHeader(symbol: "arrow.down.circle.dotted", title: "Fetch từ remote", detail: "Tải tham chiếu và commit từ remote, chưa merge")
 
-            Divider()
+            Hairline()
 
             VStack(alignment: .leading, spacing: 10) {
-                Toggle("Fetch from all remotes", isOn: $fetchAllRemotes)
-                    .font(.caption.bold())
+                Toggle("Fetch từ mọi remote", isOn: $fetchAllRemotes)
+                    .font(.system(size: 12, weight: .semibold))
 
                 if !fetchAllRemotes {
-                    Text("Select remote:")
-                        .font(.caption.bold())
+                    Text("Chọn remote")
+                        .font(.system(size: 12, weight: .semibold))
                     Picker("", selection: $fetchRemote) {
                         if let remotes = model.snapshot?.remotes, !remotes.isEmpty {
                             ForEach(remotes, id: \.self) { r in Text(r).tag(r) }
@@ -2222,17 +1840,17 @@ private struct GitManagerView: View {
                     .pickerStyle(.menu)
                 }
 
-                Toggle("Prune tracking branches no longer on remote (--prune)", isOn: $fetchPrune)
-                    .font(.caption)
-                Toggle("Fetch all tags (--tags)", isOn: $fetchTags)
-                    .font(.caption)
+                Toggle("Bỏ nhánh tracking không còn trên remote (--prune)", isOn: $fetchPrune)
+                    .font(GPType.meta)
+                Toggle("Fetch mọi tag (--tags)", isOn: $fetchTags)
+                    .font(GPType.meta)
             }
 
-            Divider()
+            Hairline()
 
             HStack {
                 Spacer()
-                Button("Cancel") { activeSheet = nil }
+                Button("Hủy") { activeSheet = nil }
                     .keyboardShortcut(.cancelAction)
 
                 Button("Fetch") {
@@ -2247,7 +1865,7 @@ private struct GitManagerView: View {
                     model.perform(args)
                     activeSheet = nil
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primaryAction)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -2257,42 +1875,29 @@ private struct GitManagerView: View {
 
     private var branchSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.title2)
-                    .foregroundStyle(AppPalette.blue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Branch Management")
-                        .font(.headline)
-                    Text("Current active branch: '\(model.snapshot?.repository.branch ?? "")'")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
+            GitSheetHeader(symbol: "arrow.triangle.branch", title: "Nhánh", detail: "Nhánh hiện tại: '\(model.snapshot?.repository.branch ?? "")'")
 
             Picker("", selection: $branchTab) {
-                Text("Create Branch").tag(0)
-                Text("Checkout Branch").tag(1)
+                Text("Tạo nhánh").tag(0)
+                Text("Checkout nhánh").tag(1)
             }
             .pickerStyle(.segmented)
 
-            Divider()
+            Hairline()
 
             if branchTab == 0 {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("New branch name:")
-                        .font(.caption.bold())
-                    TextField("e.g. feature/new-login or bugfix/header-pull", text: $branchNameInput)
-                        .textFieldStyle(.roundedBorder)
+                    Text("Tên nhánh mới")
+                        .font(.system(size: 12, weight: .semibold))
+                    TextInput(label: "Tên nhánh mới", prompt: "feature/ten-moi", text: $branchNameInput)
 
-                    Toggle("Checkout new branch immediately", isOn: $checkoutNewImmediately)
-                        .font(.caption)
+                    Toggle("Checkout ngay nhánh mới", isOn: $checkoutNewImmediately)
+                        .font(GPType.meta)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Select branch to checkout:")
-                        .font(.caption.bold())
+                    Text("Nhánh cần checkout")
+                        .font(.system(size: 12, weight: .semibold))
                     let allBranches = model.snapshot?.branches ?? []
                     Picker("", selection: $checkoutTargetBranch) {
                         ForEach(allBranches, id: \.self) { b in
@@ -2304,15 +1909,15 @@ private struct GitManagerView: View {
                 }
             }
 
-            Divider()
+            Hairline()
 
             HStack {
                 Spacer()
-                Button("Cancel") { activeSheet = nil }
+                Button("Hủy") { activeSheet = nil }
                     .keyboardShortcut(.cancelAction)
 
                 if branchTab == 0 {
-                    Button("Create Branch") {
+                    Button("Tạo nhánh") {
                         let trimmed = branchNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty && !trimmed.hasPrefix("-") else { return }
                         var args = ["branch", trimmed]
@@ -2323,7 +1928,7 @@ private struct GitManagerView: View {
                         branchNameInput = ""
                         activeSheet = nil
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.primaryAction)
                     .disabled(branchNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction)
                 } else {
@@ -2332,7 +1937,7 @@ private struct GitManagerView: View {
                         model.perform(["checkout", checkoutTargetBranch])
                         activeSheet = nil
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.primaryAction)
                     .disabled(checkoutTargetBranch.isEmpty || checkoutTargetBranch == model.snapshot?.repository.branch)
                     .keyboardShortcut(.defaultAction)
                 }
@@ -2350,33 +1955,21 @@ private struct GitManagerView: View {
 
     private var mergeSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.merge")
-                    .font(.title2)
-                    .foregroundStyle(AppPalette.blue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Merge Branch")
-                        .font(.headline)
-                    Text("Merge commits into current branch '\(model.snapshot?.repository.branch ?? "")'")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
+            GitSheetHeader(symbol: "arrow.triangle.merge", title: "Merge nhánh", detail: "Gộp commit vào nhánh hiện tại '\(model.snapshot?.repository.branch ?? "")'")
 
-            Divider()
+            Hairline()
 
             VStack(alignment: .leading, spacing: 10) {
                 let current = model.snapshot?.repository.branch ?? ""
                 let otherBranches = (model.snapshot?.branches ?? []).filter { $0 != current }
 
-                Text("Select branch to merge:")
-                    .font(.caption.bold())
+                Text("Nhánh cần merge")
+                    .font(.system(size: 12, weight: .semibold))
 
                 if otherBranches.isEmpty {
-                    Text("No other branches available to merge.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("Không có nhánh nào khác để merge.")
+                        .font(GPType.meta)
+                        .foregroundStyle(AppPalette.inkMuted)
                 } else {
                     Picker("", selection: $mergeTargetBranch) {
                         ForEach(otherBranches, id: \.self) { b in
@@ -2387,15 +1980,15 @@ private struct GitManagerView: View {
                     .pickerStyle(.menu)
                 }
 
-                Toggle("Always create a merge commit (--no-ff)", isOn: $mergeNoFf)
-                    .font(.caption)
+                Toggle("Luôn tạo merge commit (--no-ff)", isOn: $mergeNoFf)
+                    .font(GPType.meta)
             }
 
-            Divider()
+            Hairline()
 
             HStack {
                 Spacer()
-                Button("Cancel") { activeSheet = nil }
+                Button("Hủy") { activeSheet = nil }
                     .keyboardShortcut(.cancelAction)
 
                 Button("Merge") {
@@ -2405,7 +1998,7 @@ private struct GitManagerView: View {
                     model.perform(args)
                     activeSheet = nil
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primaryAction)
                 .disabled(mergeTargetBranch.isEmpty)
                 .keyboardShortcut(.defaultAction)
             }
@@ -2422,27 +2015,14 @@ private struct GitManagerView: View {
 
     private var stashSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "archivebox")
-                    .font(.title2)
-                    .foregroundStyle(AppPalette.blue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Stash Management")
-                        .font(.headline)
-                    Text("Temporarily shelve dirty changes in working copy")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
+            GitSheetHeader(symbol: "archivebox", title: "Stash", detail: "Cất tạm các thay đổi trong working copy")
 
-            Divider()
+            Hairline()
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("Stash description (optional):")
-                    .font(.caption.bold())
-                TextField("e.g. WIP before pulling main...", text: $stashMessageInput)
-                    .textFieldStyle(.roundedBorder)
+                Text("Mô tả stash (tùy chọn)")
+                    .font(.system(size: 12, weight: .semibold))
+                TextInput(label: "Mô tả stash", prompt: "WIP trước khi pull main", text: $stashMessageInput)
 
                 Button {
                     let msg = stashMessageInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2450,22 +2030,22 @@ private struct GitManagerView: View {
                     stashMessageInput = ""
                     activeSheet = nil
                 } label: {
-                    Label("Stash Changes", systemImage: "archivebox")
+                    Label("Stash thay đổi", systemImage: "archivebox")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primaryAction)
                 .disabled(model.snapshot?.changes.isEmpty == true)
 
-                Divider()
+                Hairline()
 
-                Text("Saved Stashes:")
-                    .font(.caption.bold())
+                Text("Stash đã lưu")
+                    .font(.system(size: 12, weight: .semibold))
                 if let stashes = model.snapshot?.stashes, !stashes.isEmpty {
                     ScrollView {
                         VStack(spacing: 6) {
                             ForEach(stashes, id: \.self) { s in
                                 HStack(spacing: 8) {
                                     Text(s)
-                                        .font(.caption.monospaced())
+                                        .font(GPType.mono)
                                         .lineLimit(1)
                                     Spacer()
                                     Button("Apply") {
@@ -2473,50 +2053,49 @@ private struct GitManagerView: View {
                                         model.perform(["stash", "apply", idx])
                                         activeSheet = nil
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.quiet)
                                     .controlSize(.small)
-                                    .help("Apply changes without deleting stash from list")
+                                    .help("Áp dụng thay đổi, giữ stash trong danh sách")
 
                                     Button("Pop") {
                                         let idx = String(s.prefix(while: { $0 != ":" }))
                                         model.perform(["stash", "pop", idx])
                                         activeSheet = nil
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(AppPalette.blue)
+                                    .buttonStyle(.primaryAction)
                                     .controlSize(.small)
-                                    .help("Apply changes and remove this stash")
+                                    .help("Áp dụng thay đổi rồi xóa stash này")
 
                                     Button {
                                         let idx = String(s.prefix(while: { $0 != ":" }))
                                         model.perform(["stash", "drop", idx])
                                     } label: {
                                         Image(systemName: "trash")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.secondary)
+                                            .font(GPType.meta)
+                                            .foregroundStyle(AppPalette.inkMuted)
                                     }
                                     .buttonStyle(.plain)
-                                    .help("Delete this stash")
+                                    .help("Xóa stash này")
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                                .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control))
                             }
                         }
                     }
                     .frame(maxHeight: 120)
                 } else {
-                    Text("No stashes saved.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("Chưa có stash nào.")
+                        .font(GPType.meta)
+                        .foregroundStyle(AppPalette.inkMuted)
                 }
             }
 
-            Divider()
+            Hairline()
 
             HStack {
                 Spacer()
-                Button("Close") { activeSheet = nil }
+                Button("Đóng") { activeSheet = nil }
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -2526,58 +2105,44 @@ private struct GitManagerView: View {
 
     private func checkoutRemoteSheet(_ remoteBranch: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.title2)
-                    .foregroundStyle(AppPalette.mint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Checkout Remote Branch")
-                        .font(.headline)
-                    Text("Create local branch tracking '\(remoteBranch)' and pull latest code (SourceTree)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
+            GitSheetHeader(symbol: "arrow.triangle.branch", title: "Checkout nhánh remote", detail: "Tạo nhánh local theo dõi '\(remoteBranch)' rồi pull code mới nhất")
 
-            Divider()
+            Hairline()
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("Remote branch to checkout:")
-                    .font(.caption.bold())
+                Text("Nhánh remote cần checkout")
+                    .font(.system(size: 12, weight: .semibold))
                 Text(remoteBranch)
                     .font(.system(size: 12, design: .monospaced))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control))
 
-                Text("Local branch name:")
-                    .font(.caption.bold())
-                TextField("Local branch name", text: $checkoutRemoteLocalName)
-                    .textFieldStyle(.roundedBorder)
+                Text("Tên nhánh local")
+                    .font(.system(size: 12, weight: .semibold))
+                TextInput(label: "Tên nhánh local", text: $checkoutRemoteLocalName)
                     .font(.system(size: 12, design: .monospaced))
 
-                Toggle("Track remote branch (--track)", isOn: $checkoutRemoteTrack)
-                    .font(.caption)
+                Toggle("Theo dõi nhánh remote (--track)", isOn: $checkoutRemoteTrack)
+                    .font(GPType.meta)
 
-                Toggle("Pull latest changes from remote after checkout", isOn: $checkoutRemotePull)
-                    .font(.caption)
+                Toggle("Pull thay đổi mới nhất sau khi checkout", isOn: $checkoutRemotePull)
+                    .font(GPType.meta)
             }
 
-            Divider()
+            Hairline()
 
             HStack {
                 Spacer()
-                Button("Cancel") { activeSheet = nil }
+                Button("Hủy") { activeSheet = nil }
                     .keyboardShortcut(.cancelAction)
 
                 Button("Checkout & Pull") {
                     executeCheckoutAndPull(remoteBranch: remoteBranch)
                     activeSheet = nil
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppPalette.blue)
+                .buttonStyle(.primaryAction)
                 .keyboardShortcut(.defaultAction)
                 .disabled(checkoutRemoteLocalName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || checkoutRemoteLocalName.hasPrefix("-"))
             }
@@ -2600,11 +2165,11 @@ private struct GitManagerView: View {
                         .foregroundStyle(AppPalette.blue)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Tạo Pull Request Trực Tiếp (Bitbucket API)")
+                    Text("Tạo Pull Request")
                         .font(.system(size: 14, weight: .bold))
                     Text("Tạo PR trực tiếp từ nhánh '\(currentBranch)' vào dev, qc hoặc uat")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppPalette.inkMuted)
                 }
                 Spacer()
                 Button {
@@ -2612,16 +2177,16 @@ private struct GitManagerView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AppPalette.inkMuted)
                 }
                 .buttonStyle(.plain)
                 .disabled(isCreatingPR)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(AppPalette.surface)
 
-            Divider()
+            Hairline()
 
             // Form Body
             VStack(alignment: .leading, spacing: 14) {
@@ -2629,23 +2194,23 @@ private struct GitManagerView: View {
                 if !prErrorMessage.isEmpty {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(AppPalette.red)
                             .padding(.top, 2)
                         Text(prErrorMessage)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.red)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppPalette.red)
                         Spacer()
                     }
                     .padding(10)
-                    .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                    .background(AppPalette.errorWash, in: RoundedRectangle(cornerRadius: Radius.control))
                 }
 
                 // Repository & Source Branch
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Repository:")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                        Text("Kho mã")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppPalette.inkMuted)
                         Text(repoName)
                             .font(.system(size: 12, weight: .bold))
                             .lineLimit(1)
@@ -2653,12 +2218,12 @@ private struct GitManagerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Nhánh nguồn (Source):")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                        Text("Nhánh nguồn")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppPalette.inkMuted)
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 11))
+                                .font(.system(size: 12))
                                 .foregroundStyle(AppPalette.blue)
                             Text(currentBranch)
                                 .font(.system(size: 12, weight: .bold, design: .monospaced))
@@ -2668,18 +2233,18 @@ private struct GitManagerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(10)
-                .background(AppPalette.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control))
 
                 // Target Branch Selection
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Nhánh đích (Destination Branch):")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                        Text("Nhánh đích")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppPalette.inkMuted)
                         Spacer()
                         Text("Chọn nhanh:")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppPalette.inkMuted)
                     }
 
                     // 3 Quick Pill Buttons
@@ -2692,10 +2257,9 @@ private struct GitManagerView: View {
                     // Custom Branch Input
                     HStack(spacing: 8) {
                         Text("Hoặc nhánh khác:")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        TextField("dev, qc, uat, main...", text: $prTargetBranch)
-                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppPalette.inkMuted)
+                        TextInput(label: "Nhánh đích khác", prompt: "dev, qc, uat, main…", text: $prTargetBranch)
                             .font(.system(size: 12, design: .monospaced))
                             .disabled(isCreatingPR)
                     }
@@ -2703,22 +2267,20 @@ private struct GitManagerView: View {
 
                 // Title Input
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Tiêu đề PR (Title):")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    TextField("Tiêu đề Pull Request...", text: $prTitle)
-                        .textFieldStyle(.roundedBorder)
+                    Text("Tiêu đề PR")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppPalette.inkMuted)
+                    TextInput(label: "Tiêu đề PR", prompt: "Tiêu đề Pull Request…", text: $prTitle)
                         .font(.system(size: 12))
                         .disabled(isCreatingPR)
                 }
 
                 // Description Input
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Mô tả PR (Description - tùy chọn):")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    TextField("Mô tả tóm tắt nội dung thay đổi...", text: $prDescription)
-                        .textFieldStyle(.roundedBorder)
+                    Text("Mô tả PR (tùy chọn)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppPalette.inkMuted)
+                    TextInput(label: "Mô tả PR", prompt: "Mô tả tóm tắt nội dung thay đổi…", text: $prDescription)
                         .font(.system(size: 12))
                         .disabled(isCreatingPR)
                 }
@@ -2727,21 +2289,21 @@ private struct GitManagerView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Image(systemName: "person.2.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12))
                             .foregroundStyle(AppPalette.blue)
-                        Text("Người Review (Reviewers):")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                        Text("Người review")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppPalette.inkMuted)
 
                         if isLoadingReviewers {
                             ProgressView().controlSize(.mini)
                             Text("Đang tải đề xuất...")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppPalette.inkMuted)
                         } else if !availableReviewers.isEmpty {
                             Text("(\(selectedReviewerUUIDs.count)/\(availableReviewers.count) đã chọn)")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(selectedReviewerUUIDs.isEmpty ? Color.secondary : AppPalette.blue)
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(selectedReviewerUUIDs.isEmpty ? AppPalette.inkMuted : AppPalette.blue)
                         }
 
                         Spacer()
@@ -2751,24 +2313,24 @@ private struct GitManagerView: View {
                                 selectedReviewerUUIDs = Set(availableReviewers.map { $0.uuid })
                             }
                             .buttonStyle(.plain)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(AppPalette.blue)
 
-                            Text("·").font(.caption).foregroundStyle(.secondary)
+                            Text("·").font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
 
                             Button("Bỏ chọn") {
                                 selectedReviewerUUIDs.removeAll()
                             }
                             .buttonStyle(.plain)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppPalette.inkMuted)
                         }
                     }
 
                     if availableReviewers.isEmpty && !isLoadingReviewers {
                         Text("Chưa có danh sách reviewer đề xuất từ Bitbucket.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppPalette.inkMuted)
                             .padding(.vertical, 4)
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -2785,17 +2347,17 @@ private struct GitManagerView: View {
                                         HStack(spacing: 6) {
                                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                                 .font(.system(size: 12))
-                                                .foregroundStyle(isSelected ? AppPalette.mint : Color.secondary)
+                                                .foregroundStyle(isSelected ? AppPalette.mint : AppPalette.inkMuted)
 
                                             Text(r.displayName.isEmpty ? r.nickname : r.displayName)
-                                                .font(.system(size: 11, weight: isSelected ? .bold : .regular))
-                                                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                                .foregroundStyle(isSelected ? AppPalette.ink : AppPalette.inkMuted)
                                         }
                                         .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(isSelected ? AppPalette.blue.opacity(0.12) : AppPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+                                        .background(isSelected ? AppPalette.selected : AppPalette.surface, in: RoundedRectangle(cornerRadius: Radius.control))
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 8)
-                                                .stroke(isSelected ? AppPalette.blue.opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 1)
+                                            RoundedRectangle(cornerRadius: Radius.control)
+                                                .stroke(isSelected ? AppPalette.blue.opacity(0.4) : AppPalette.hairline, lineWidth: 1)
                                         )
                                     }
                                     .buttonStyle(.plain)
@@ -2806,27 +2368,27 @@ private struct GitManagerView: View {
                     }
                 }
                 .padding(10)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(AppPalette.hairline, lineWidth: 1))
 
                 // Status info or spinner
                 if isCreatingPR {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text(prStatusMessage)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(AppPalette.blue)
                         Spacer()
                     }
                     .padding(8)
-                    .background(AppPalette.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control))
                 }
             }
             .padding(18)
 
             Spacer()
 
-            Divider()
+            Hairline()
 
             // Footer Actions
             HStack(spacing: 10) {
@@ -2842,7 +2404,7 @@ private struct GitManagerView: View {
                     Label("Mở trang web", systemImage: "arrow.up.right.square")
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundStyle(AppPalette.blue)
                 .disabled(isCreatingPR || prTargetBranch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
@@ -2860,14 +2422,13 @@ private struct GitManagerView: View {
                         Text("Tạo PR vào '\(prTargetBranch)'")
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppPalette.blue)
+                .buttonStyle(.primaryAction)
                 .keyboardShortcut(.defaultAction)
                 .disabled(isCreatingPR || prTargetBranch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(AppPalette.surface)
         }
         .frame(minWidth: 500, minHeight: 520)
     }
@@ -2880,18 +2441,14 @@ private struct GitManagerView: View {
             VStack(spacing: 2) {
                 Text(label)
                     .font(.system(size: 13, weight: .bold, design: .monospaced))
-                    .foregroundStyle(isSelected ? Color.white : AppPalette.blue)
+                    .foregroundStyle(isSelected ? AppPalette.onFill : AppPalette.ink)
                 Text(subtitle)
-                    .font(.system(size: 9))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.8) : .secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isSelected ? AppPalette.onFill : AppPalette.inkMuted)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
-            .background(isSelected ? AppPalette.blue : AppPalette.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(isSelected ? AppPalette.blue : Color.clear, lineWidth: 1.5)
-            )
+            .background(isSelected ? AppPalette.accentFill : AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(isCreatingPR)
@@ -3316,14 +2873,14 @@ private struct GitManagerView: View {
         let remoteBranches = snapshot.remoteBranches.filter { !$0.hasSuffix("/HEAD") }
 
         return Menu {
-            Text("Repository: \(repoName)")
-                .font(.caption.bold())
-            Text("Current: \(snapshot.repository.branch)")
-                .font(.caption)
+            Text("Kho mã: \(repoName)")
+                .font(.system(size: 12, weight: .semibold))
+            Text("Nhánh hiện tại: \(snapshot.repository.branch)")
+                .font(GPType.meta)
 
             Divider()
 
-            Menu("Local Branches (\(snapshot.branches.count))") {
+            Menu("Nhánh local (\(snapshot.branches.count))") {
                 ForEach(snapshot.branches, id: \.self) { branch in
                     let isCurrent = branch == snapshot.repository.branch
                     Button {
@@ -3339,9 +2896,9 @@ private struct GitManagerView: View {
                 }
             }
 
-            Menu("Remote Branches (\(remoteBranches.count))") {
+            Menu("Nhánh remote (\(remoteBranches.count))") {
                 if remoteBranches.isEmpty {
-                    Text("No remote branches found")
+                    Text("Không có nhánh remote")
                 } else {
                     ForEach(remoteBranches, id: \.self) { rb in
                         Button {
@@ -3358,12 +2915,12 @@ private struct GitManagerView: View {
             Button {
                 model.perform(["fetch", "--all", "--prune"])
             } label: {
-                Label("Fetch All Remotes", systemImage: "arrow.down.circle")
+                Label("Fetch mọi remote", systemImage: "arrow.down.circle")
             }
 
-            Menu("New Branch…") {
-                TextField("New branch name", text: $branchName)
-                Button("Create and Checkout") {
+            Menu("Nhánh mới…") {
+                TextField("Tên nhánh mới", text: $branchName)
+                Button("Tạo và checkout") {
                     let trimmed = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty && !trimmed.hasPrefix("-") {
                         model.perform(["checkout", "-b", trimmed])
@@ -3399,42 +2956,21 @@ private struct GitManagerView: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.caption2.bold())
-                    .foregroundStyle(AppPalette.mint)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(repoName)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: 130, alignment: .leading)
-                    Text(snapshot.repository.branch)
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(AppPalette.mint)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: 130, alignment: .leading)
-                }
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(Color.secondary.opacity(0.8))
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch").foregroundStyle(AppPalette.blue)
+                Text(snapshot.repository.branch).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(AppPalette.inkMuted)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppPalette.mint.opacity(0.4), lineWidth: 1))
         }
-        .menuStyle(.borderlessButton)
-        .help("Repository: \(repoName) | Branch: \(snapshot.repository.branch)")
+        .menuStyle(.button).buttonStyle(.quiet).menuIndicator(.hidden).controlSize(.small).fixedSize()
+        .help("Kho mã: \(repoName) | Nhánh: \(snapshot.repository.branch)")
     }
 
     private func branchMenu(_ snapshot: GitSnapshot) -> some View {
         let remoteBranches = snapshot.remoteBranches.filter { !$0.hasSuffix("/HEAD") }
 
         return Menu {
-            Menu("Local Branches (\(snapshot.branches.count))") {
+            Menu("Nhánh local (\(snapshot.branches.count))") {
                 ForEach(snapshot.branches, id: \.self) { branch in
                     let isCurrent = branch == snapshot.repository.branch
                     Button {
@@ -3450,9 +2986,9 @@ private struct GitManagerView: View {
                 }
             }
 
-            Menu("Remote Branches (\(remoteBranches.count))") {
+            Menu("Nhánh remote (\(remoteBranches.count))") {
                 if remoteBranches.isEmpty {
-                    Text("No remote branches found")
+                    Text("Không có nhánh remote")
                 } else {
                     ForEach(remoteBranches, id: \.self) { rb in
                         Button {
@@ -3466,8 +3002,8 @@ private struct GitManagerView: View {
 
             Divider()
 
-            TextField("New branch name", text: $branchName)
-            Button("Create and Checkout") {
+            TextField("Tên nhánh mới", text: $branchName)
+            Button("Tạo và checkout") {
                 let trimmed = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty && !trimmed.hasPrefix("-") {
                     model.perform(["checkout", "-b", trimmed])
@@ -3476,7 +3012,7 @@ private struct GitManagerView: View {
             }
             .disabled(branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || branchName.hasPrefix("-"))
         } label: {
-            sourceTreeToolbarItem(label: "Branch", icon: "arrow.triangle.branch")
+            GitToolLabel(label: "Branch", icon: "arrow.triangle.branch")
         }
         .menuStyle(.borderlessButton)
         .help("Branch management")
@@ -3495,7 +3031,7 @@ private struct GitManagerView: View {
                 }
             }
         } label: {
-            sourceTreeToolbarItem(label: "Merge", icon: "arrow.triangle.merge")
+            GitToolLabel(label: "Merge", icon: "arrow.triangle.merge")
         }
         .menuStyle(.borderlessButton)
         .help("Merge another branch into current branch")
@@ -3531,7 +3067,7 @@ private struct GitManagerView: View {
                 }
             }
         } label: {
-            sourceTreeToolbarItem(label: "Stash", icon: "archivebox")
+            GitToolLabel(label: "Stash", icon: "archivebox")
         }
         .menuStyle(.borderlessButton)
         .help("Stash management")
@@ -3575,98 +3111,15 @@ private struct GitManagerView: View {
     private var repositoryList: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let snapshot = model.snapshot {
-                // Active repository header with back arrow to return to all repositories
-                HStack(spacing: 6) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            model.showBrowser()
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "chevron.left")
-                                .font(.caption.bold())
-                            Text("All Repos")
-                                .font(.caption.bold())
-                        }
-                        .foregroundStyle(AppPalette.blue)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Back to repositories list")
-
-                    Text(URL(fileURLWithPath: snapshot.repository.path).lastPathComponent)
-                        .font(.caption.bold())
-                        .lineLimit(1)
-
-                    Spacer()
-
-                    Button {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            isRepoListCollapsed = true
-                        }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Collapse sidebar (⌘1)")
-                }
+                Text(URL(fileURLWithPath: snapshot.repository.path).lastPathComponent)
+                    .font(GPType.section).lineLimit(1).help(snapshot.repository.path)
+                    .padding(.horizontal, Space.s).padding(.top, Space.xs)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        // WORKSPACE
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("WORKSPACE")
-                                .font(.system(size: 10, weight: .bold))
-                                .tracking(1)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 4)
-
-                            Button {
-                                mode = 0
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "doc.text")
-                                        .font(.caption)
-                                    Text("File status")
-                                        .font(.caption)
-                                    Spacer()
-                                    let dirty = snapshot.changes.count
-                                    if dirty > 0 {
-                                        Text("\(dirty)")
-                                            .font(.caption2.bold())
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(AppPalette.blue, in: Capsule())
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(mode == 0 ? AppPalette.blue.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                                .foregroundStyle(mode == 0 ? AppPalette.blue : Color.primary)
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                mode = 1
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "clock")
-                                        .font(.caption)
-                                    Text("History")
-                                        .font(.caption)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(mode == 1 ? AppPalette.blue.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                                .foregroundStyle(mode == 1 ? AppPalette.blue : Color.primary)
-                            }
-                            .buttonStyle(.plain)
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            modeRow("Working copy", symbol: "doc.text", count: snapshot.changes.count, value: 0)
+                            modeRow("Lịch sử", symbol: "clock", count: 0, value: 1)
                         }
 
                         // STAGED LIST IN SIDEBAR
@@ -3675,29 +3128,22 @@ private struct GitManagerView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
                                     Button {
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                        withAnimation(reduceMotion ? nil : Motion.sidebar) {
                                             isStagedListCollapsed.toggle()
                                         }
                                     } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: isStagedListCollapsed ? "chevron.right" : "chevron.down")
-                                                .font(.system(size: 8, weight: .bold))
-                                            Text("STAGED CHANGES (\(stagedFilesInSidebar.count))")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .tracking(1)
-                                        }
-                                        .foregroundStyle(AppPalette.mint)
+                                        GitSectionTitle(title: "Đã stage", count: stagedFilesInSidebar.count, collapsed: isStagedListCollapsed)
                                     }
                                     .buttonStyle(.plain)
 
                                     Spacer()
 
-                                    Button("Unstage All") {
+                                    Button("Unstage tất cả") {
                                         model.unstage(nil)
                                     }
                                     .buttonStyle(.plain)
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(AppPalette.inkMuted)
                                 }
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 2)
@@ -3712,13 +3158,13 @@ private struct GitManagerView: View {
                                             HStack(spacing: 5) {
                                                 GitStatusBadge(status: file.statusType(staged: true))
                                                 Text(file.filename)
-                                                    .font(.system(size: 11))
+                                                    .font(.system(size: 12))
                                                     .lineLimit(1)
                                                 Spacer()
                                             }
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 3)
-                                            .background(isSelected ? AppPalette.mint.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                                            .background(isSelected ? AppPalette.mint.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.key))
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
@@ -3734,21 +3180,21 @@ private struct GitManagerView: View {
                                                 let fullPath = "\(repoPath)/\(file.path)"
                                                 NSWorkspace.shared.selectFile(fullPath, inFileViewerRootedAtPath: repoPath)
                                             } label: {
-                                                Label("Show in Finder", systemImage: "folder")
+                                                Label("Hiện trong Finder", systemImage: "folder")
                                             }
                                             Button {
                                                 let repoPath = snapshot.repository.path
                                                 let fullPath = "\(repoPath)/\(file.path)"
                                                 NSWorkspace.shared.open(URL(fileURLWithPath: fullPath))
                                             } label: {
-                                                Label("Open in Default App", systemImage: "arrow.up.forward.app")
+                                                Label("Mở bằng app mặc định", systemImage: "arrow.up.forward.app")
                                             }
                                             Divider()
                                             Button {
                                                 NSPasteboard.general.clearContents()
                                                 NSPasteboard.general.setString(file.path, forType: .string)
                                             } label: {
-                                                Label("Copy Path", systemImage: "doc.on.doc")
+                                                Label("Sao chép đường dẫn", systemImage: "doc.on.doc")
                                             }
                                         }
                                     }
@@ -3760,18 +3206,11 @@ private struct GitManagerView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
                                 Button {
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                    withAnimation(reduceMotion ? nil : Motion.sidebar) {
                                         isBranchesCollapsed.toggle()
                                     }
                                 } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: isBranchesCollapsed ? "chevron.right" : "chevron.down")
-                                            .font(.system(size: 8, weight: .bold))
-                                        Text("BRANCHES (\(snapshot.branches.count))")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .tracking(1)
-                                    }
-                                    .foregroundStyle(.secondary)
+                                    GitSectionTitle(title: "Nhánh", count: snapshot.branches.count, collapsed: isBranchesCollapsed)
                                 }
                                 .buttonStyle(.plain)
 
@@ -3781,11 +3220,11 @@ private struct GitManagerView: View {
                                     activeSheet = .branch
                                 } label: {
                                     Image(systemName: "plus")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(.secondary)
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(AppPalette.inkMuted)
                                 }
                                 .buttonStyle(.plain)
-                                .help("Create New Branch")
+                                .help("Tạo nhánh mới")
                             }
                             .padding(.horizontal, 4)
 
@@ -3808,20 +3247,20 @@ private struct GitManagerView: View {
                                                     .frame(width: 7, height: 7)
                                             }
                                             Text(branch)
-                                                .font(.caption)
+                                                .font(GPType.meta)
                                                 .fontWeight(isCurrent ? .bold : .regular)
                                                 .lineLimit(1)
                                             Spacer()
                                             if isCurrent {
                                                 Image(systemName: "checkmark")
-                                                    .font(.system(size: 9, weight: .bold))
+                                                    .font(.system(size: 12, weight: .bold))
                                                     .foregroundStyle(AppPalette.blue)
                                             }
                                         }
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 4)
-                                        .background(isCurrent ? AppPalette.blue.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                                        .foregroundStyle(isCurrent ? AppPalette.blue : Color.primary)
+                                        .background(isCurrent ? AppPalette.subtleFill : Color.clear, in: RoundedRectangle(cornerRadius: Radius.control))
+                                        .foregroundStyle(isCurrent ? AppPalette.blue : AppPalette.ink)
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
@@ -3835,10 +3274,10 @@ private struct GitManagerView: View {
                                         Button {
                                             model.perform(["pull"])
                                         } label: {
-                                            Label("Pull latest into current branch", systemImage: "arrow.down.circle")
+                                            Label("Pull vào nhánh hiện tại", systemImage: "arrow.down.circle")
                                         }
                                     }
-                                    .help(isCurrent ? "Current branch: \(branch)" : "Click to checkout \(branch)")
+                                    .help(isCurrent ? "Nhánh hiện tại: \(branch)" : "Bấm để checkout \(branch)")
                                 }
                             }
                         }
@@ -3848,18 +3287,11 @@ private struct GitManagerView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
                                     Button {
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                        withAnimation(reduceMotion ? nil : Motion.sidebar) {
                                             isRemotesCollapsed.toggle()
                                         }
                                     } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: isRemotesCollapsed ? "chevron.right" : "chevron.down")
-                                                .font(.system(size: 8, weight: .bold))
-                                            Text("REMOTES (\(snapshot.remotes.count))")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .tracking(1)
-                                        }
-                                        .foregroundStyle(.secondary)
+                                        GitSectionTitle(title: "Remote", count: snapshot.remotes.count, collapsed: isRemotesCollapsed)
                                     }
                                     .buttonStyle(.plain)
 
@@ -3872,16 +3304,16 @@ private struct GitManagerView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             HStack(spacing: 6) {
                                                 Image(systemName: "cloud")
-                                                    .font(.caption2)
+                                                    .font(GPType.meta)
                                                     .foregroundStyle(AppPalette.blue)
                                                 Text(remote)
-                                                    .font(.caption.bold())
+                                                    .font(.system(size: 12, weight: .semibold))
                                                 Spacer()
                                                 Button {
                                                     model.perform(["fetch", remote])
                                                 } label: {
                                                     Image(systemName: "arrow.clockwise")
-                                                        .font(.system(size: 9))
+                                                        .font(.system(size: 12))
                                                 }
                                                 .buttonStyle(.plain)
                                                 .help("Fetch \(remote)")
@@ -3896,24 +3328,24 @@ private struct GitManagerView: View {
                                                 let isCheckedOut = snapshot.branches.contains(short) && snapshot.repository.branch == short
                                                 HStack(spacing: 4) {
                                                     Image(systemName: "arrow.triangle.branch")
-                                                        .font(.system(size: 8))
-                                                        .foregroundStyle(isCheckedOut ? AppPalette.mint : Color.secondary)
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(isCheckedOut ? AppPalette.mint : AppPalette.inkMuted)
                                                     Text(short)
-                                                        .font(.caption2)
+                                                        .font(GPType.meta)
                                                         .fontWeight(isCheckedOut ? .bold : .regular)
-                                                        .foregroundStyle(isCheckedOut ? AppPalette.mint : Color.secondary)
+                                                        .foregroundStyle(isCheckedOut ? AppPalette.mint : AppPalette.inkMuted)
                                                     .lineLimit(1)
                                                     Spacer()
                                                     if isCheckedOut {
                                                         Image(systemName: "checkmark")
-                                                            .font(.system(size: 8, weight: .bold))
+                                                            .font(.system(size: 12, weight: .bold))
                                                             .foregroundStyle(AppPalette.mint)
                                                     }
                                                 }
                                                 .padding(.leading, 18)
                                                 .padding(.trailing, 6)
                                                 .padding(.vertical, 3)
-                                                .background(isCheckedOut ? AppPalette.mint.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                                                .background(isCheckedOut ? AppPalette.mint.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.key))
                                                 .contentShape(Rectangle())
                                                 .onTapGesture(count: 2) {
                                                     startCheckoutRemote(rb, snapshot: snapshot)
@@ -3922,7 +3354,7 @@ private struct GitManagerView: View {
                                                     Button {
                                                         startCheckoutRemote(rb, snapshot: snapshot)
                                                     } label: {
-                                                        Label("Checkout & Pull '\(short)' (SourceTree)…", systemImage: "arrow.triangle.branch")
+                                                        Label("Checkout & Pull '\(short)'…", systemImage: "arrow.triangle.branch")
                                                     }
                                                     Button {
                                                         quickCheckoutAndPull(rb, snapshot: snapshot)
@@ -3936,7 +3368,7 @@ private struct GitManagerView: View {
                                                         Label("Checkout Only", systemImage: "arrow.right.circle")
                                                     }
                                                 }
-                                                .help(isCheckedOut ? "Current branch (\(short))" : "Double-click to Checkout & Pull '\(short)' to local (SourceTree)")
+                                                .help(isCheckedOut ? "Nhánh hiện tại (\(short))" : "Bấm đúp để checkout và pull '\(short)' về local")
                                             }
                                         }
                                     }
@@ -3949,18 +3381,11 @@ private struct GitManagerView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
                                     Button {
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                        withAnimation(reduceMotion ? nil : Motion.sidebar) {
                                             isStashesCollapsed.toggle()
                                         }
                                     } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: isStashesCollapsed ? "chevron.right" : "chevron.down")
-                                                .font(.system(size: 8, weight: .bold))
-                                            Text("STASHES (\(snapshot.stashes.count))")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .tracking(1)
-                                        }
-                                        .foregroundStyle(AppPalette.amber)
+                                        GitSectionTitle(title: "Stash", count: snapshot.stashes.count, collapsed: isStashesCollapsed)
                                     }
                                     .buttonStyle(.plain)
 
@@ -3975,13 +3400,13 @@ private struct GitManagerView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             HStack(spacing: 4) {
                                                 Image(systemName: "tray")
-                                                    .font(.caption2)
+                                                    .font(GPType.meta)
                                                     .foregroundStyle(AppPalette.amber)
                                                 Text(idx)
-                                                    .font(.caption2.monospaced().bold())
+                                                    .font(GPType.mono)
                                                     .foregroundStyle(AppPalette.amber)
                                                 Text(msg)
-                                                    .font(.caption2)
+                                                    .font(GPType.meta)
                                                     .lineLimit(1)
                                                     .truncationMode(.tail)
                                                 Spacer()
@@ -3992,43 +3417,43 @@ private struct GitManagerView: View {
                                                     model.perform(["stash", "apply", idx])
                                                 } label: {
                                                     Text("Apply")
-                                                        .font(.system(size: 9.5, weight: .semibold))
+                                                        .font(.system(size: 12, weight: .semibold))
                                                         .padding(.horizontal, 6)
                                                         .padding(.vertical, 2)
-                                                        .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 3))
+                                                        .background(AppPalette.selected, in: RoundedRectangle(cornerRadius: 3))
                                                 }
                                                 .buttonStyle(.plain)
                                                 .foregroundStyle(AppPalette.blue)
-                                                .help("Apply changes without deleting stash from list")
+                                                .help("Áp dụng thay đổi, giữ stash trong danh sách")
 
                                                 Button {
                                                     model.perform(["stash", "pop", idx])
                                                 } label: {
                                                     Text("Pop")
-                                                        .font(.system(size: 9.5, weight: .semibold))
+                                                        .font(.system(size: 12, weight: .semibold))
                                                         .padding(.horizontal, 6)
                                                         .padding(.vertical, 2)
                                                         .background(AppPalette.amber.opacity(0.18), in: RoundedRectangle(cornerRadius: 3))
                                                 }
                                                 .buttonStyle(.plain)
                                                 .foregroundStyle(AppPalette.amber)
-                                                .help("Apply changes and remove this stash")
+                                                .help("Áp dụng thay đổi rồi xóa stash này")
 
                                                 Button {
                                                     model.perform(["stash", "drop", idx])
                                                 } label: {
                                                     Image(systemName: "trash")
-                                                        .font(.system(size: 9))
-                                                        .foregroundStyle(Color.secondary)
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(AppPalette.inkMuted)
                                                 }
                                                 .buttonStyle(.plain)
-                                                .help("Delete this stash")
+                                                .help("Xóa stash này")
                                             }
                                             .padding(.leading, 14)
                                         }
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 3)
-                                        .background(Color.secondary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4))
+                                        .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.key))
                                         .contextMenu {
                                             Button {
                                                 model.perform(["stash", "apply", idx])
@@ -4057,18 +3482,11 @@ private struct GitManagerView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
                                     Button {
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                        withAnimation(reduceMotion ? nil : Motion.sidebar) {
                                             isTagsCollapsed.toggle()
                                         }
                                     } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: isTagsCollapsed ? "chevron.right" : "chevron.down")
-                                                .font(.system(size: 8, weight: .bold))
-                                            Text("TAGS (\(snapshot.tags.count))")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .tracking(1)
-                                        }
-                                        .foregroundStyle(.secondary)
+                                        GitSectionTitle(title: "Tag", count: snapshot.tags.count, collapsed: isTagsCollapsed)
                                     }
                                     .buttonStyle(.plain)
 
@@ -4080,10 +3498,10 @@ private struct GitManagerView: View {
                                     ForEach(snapshot.tags, id: \.self) { tag in
                                         HStack(spacing: 6) {
                                             Image(systemName: "tag")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
+                                                .font(GPType.meta)
+                                                .foregroundStyle(AppPalette.inkMuted)
                                             Text(tag)
-                                                .font(.caption2)
+                                                .font(GPType.meta)
                                                 .lineLimit(1)
                                         }
                                         .padding(.horizontal, 6)
@@ -4096,111 +3514,51 @@ private struct GitManagerView: View {
                     .padding(.top, 4)
                 }
 
-                // Filter Bar at bottom of sidebar
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    TextField("Filter", text: $search)
-                        .textFieldStyle(.plain)
-                        .font(.caption)
-                    if !search.isEmpty {
-                        Button { search = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.2), lineWidth: 0.8))
+                SearchInput(label: "Lọc nhánh", prompt: "Lọc nhánh", text: $search)
             } else {
-                HStack {
-                    Text("REPOSITORIES")
-                        .font(.caption.bold())
-                        .tracking(1.2)
-                        .foregroundStyle(AppPalette.blue)
-
-                    let count = model.repositories.count
-                    Text("\(count)")
-                        .font(.caption2.bold().monospacedDigit())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(AppPalette.blue.opacity(0.12), in: Capsule())
-                        .foregroundStyle(AppPalette.blue)
-
-                    Spacer()
-
-                    Button {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            isRepoListCollapsed = true
-                        }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Collapse sidebar (⌘1)")
-                }
-
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("Filter repositories…", text: $search)
-                        .textFieldStyle(.plain)
-                        .font(.caption)
-                    if !search.isEmpty {
-                        Button { search = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Clear search")
+                    Text("Kho mã").font(GPType.section)
+                    Text("\(model.repositories.count)").font(GPType.meta).monospacedDigit().foregroundStyle(AppPalette.inkMuted)
+                    Spacer()
+                    IconButton(label: "Ẩn cột kho mã (⌘1)", symbol: "sidebar.left") {
+                        withAnimation(reduceMotion ? nil : Motion.sidebar) { isRepoListCollapsed = true }
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.2), lineWidth: 0.8))
+
+                SearchInput(label: "Lọc kho mã", prompt: "Lọc kho mã", text: $search)
 
                 if let root = model.root {
                     HStack(spacing: 4) {
                         Image(systemName: "folder")
-                            .font(.caption2)
+                            .font(GPType.meta)
                         Text(root.path)
-                            .font(.caption2)
+                            .font(GPType.meta)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppPalette.inkMuted)
                     .textSelection(.enabled)
                 }
 
                 if !model.excludedPaths.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "eye.slash")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Text("\(model.excludedPaths.count) excluded")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(GPType.meta)
+                            .foregroundStyle(AppPalette.inkMuted)
+                        Text("\(model.excludedPaths.count) kho đã ẩn")
+                            .font(GPType.meta)
+                            .foregroundStyle(AppPalette.inkMuted)
                         Spacer()
-                        Button("Restore All") {
+                        Button("Khôi phục") {
                             model.restoreExcludedRepositories()
                         }
                         .buttonStyle(.plain)
-                        .font(.caption2.bold())
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(AppPalette.blue)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control))
                 }
 
                 ScrollView {
@@ -4213,11 +3571,11 @@ private struct GitManagerView: View {
                         VStack(spacing: 6) {
                             Spacer().frame(height: 20)
                             Image(systemName: search.isEmpty ? "folder.badge.minus" : "magnifyingglass")
-                                .font(.title2)
-                                .foregroundStyle(.secondary)
-                            Text(search.isEmpty ? "No repositories" : "No matching repositories")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 18))
+                                .foregroundStyle(AppPalette.inkMuted)
+                            Text(search.isEmpty ? "Chưa có kho mã" : "Không có kho nào khớp")
+                                .font(GPType.meta)
+                                .foregroundStyle(AppPalette.inkMuted)
                         }
                         .frame(maxWidth: .infinity)
                     } else {
@@ -4244,39 +3602,39 @@ private struct GitManagerView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 5) {
                         Image(systemName: "folder.fill")
-                            .font(.callout)
+                            .font(GPType.body)
                             .foregroundStyle(isSelected ? AppPalette.blue : .secondary)
                         Text(repoName)
-                            .font(.callout.bold())
+                            .font(GPType.control)
                             .foregroundStyle(isSelected ? AppPalette.blue : .primary)
                             .lineLimit(1)
                         Spacer()
                     }
 
                     Text(relative(repo.path))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(GPType.meta)
+                        .foregroundStyle(AppPalette.inkMuted)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
                     HStack(spacing: 6) {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 9))
+                                .font(.system(size: 12))
                             Text(repo.branch)
-                                .font(.caption2.bold())
+                                .font(.system(size: 12, weight: .semibold))
                                 .lineLimit(1)
                         }
                         .foregroundStyle(AppPalette.blue)
 
-                        Text("·").font(.caption2).foregroundStyle(.secondary)
+                        Text("·").font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
 
                         HStack(spacing: 3) {
                             Circle()
                                 .fill(repo.dirty ? AppPalette.amber : AppPalette.mint)
                                 .frame(width: 5, height: 5)
-                            Text(repo.dirty ? "Modified" : "Clean")
-                                .font(.caption2)
+                            Text(repo.dirty ? "Có thay đổi" : "Sạch")
+                                .font(GPType.meta)
                         }
                         .foregroundStyle(repo.dirty ? AppPalette.amber : AppPalette.mint)
 
@@ -4285,12 +3643,12 @@ private struct GitManagerView: View {
                             HStack(spacing: 4) {
                                 if repo.ahead > 0 {
                                     Text("↑\(repo.ahead)")
-                                        .font(.caption2.bold().monospacedDigit())
+                                        .font(GPType.meta.monospacedDigit())
                                         .foregroundStyle(AppPalette.mint)
                                 }
                                 if repo.behind > 0 {
                                     Text("↓\(repo.behind)")
-                                        .font(.caption2.bold().monospacedDigit())
+                                        .font(GPType.meta.monospacedDigit())
                                         .foregroundStyle(AppPalette.amber)
                                 }
                             }
@@ -4299,8 +3657,8 @@ private struct GitManagerView: View {
 
                     if !repo.summary.isEmpty {
                         Text(repo.summary)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(GPType.meta)
+                            .foregroundStyle(AppPalette.inkMuted)
                             .lineLimit(1)
                     }
                 }
@@ -4313,30 +3671,21 @@ private struct GitManagerView: View {
                 confirmExclude = true
             } label: {
                 Image(systemName: "minus.circle")
-                    .font(.caption)
-                    .foregroundStyle(Color.secondary.opacity(0.7))
+                    .font(GPType.meta)
+                    .foregroundStyle(AppPalette.inkMuted)
             }
             .buttonStyle(.plain)
-            .help("Exclude '\(repoName)' from list")
+            .help("Ẩn '\(repoName)' khỏi danh sách")
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            isSelected
-                ? AppPalette.blue.opacity(0.12)
-                : Color.secondary.opacity(0.04)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(isSelected ? AppPalette.blue.opacity(0.4) : Color.clear, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .gitRow(selected: isSelected, radius: Radius.selection)
         .contextMenu {
             Button(role: .destructive) {
                 repoToExclude = repo
                 confirmExclude = true
             } label: {
-                Label("Exclude from List", systemImage: "minus.circle")
+                Label("Ẩn khỏi danh sách", systemImage: "minus.circle")
             }
 
             Divider()
@@ -4344,23 +3693,39 @@ private struct GitManagerView: View {
             Button {
                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: repo.path)
             } label: {
-                Label("Reveal in Finder", systemImage: "folder")
+                Label("Hiện trong Finder", systemImage: "folder")
             }
 
             Button {
                 let url = URL(fileURLWithPath: repo.path)
                 NSWorkspace.shared.open(url)
             } label: {
-                Label("Open in Terminal", systemImage: "terminal")
+                Label("Mở trong Terminal", systemImage: "terminal")
             }
 
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(repo.path, forType: .string)
             } label: {
-                Label("Copy Path", systemImage: "doc.on.doc")
+                Label("Sao chép đường dẫn", systemImage: "doc.on.doc")
             }
         }
+    }
+
+    private func modeRow(_ title: String, symbol: String, count: Int, value: Int) -> some View {
+        Button { mode = value } label: {
+            HStack(spacing: Space.s) {
+                Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(mode == value ? AppPalette.blue : AppPalette.inkMuted).frame(width: 16)
+                Text(title).font(.system(size: 13, weight: mode == value ? .semibold : .medium))
+                Spacer()
+                if count > 0 { Text("\(count)").font(GPType.meta).monospacedDigit().foregroundStyle(AppPalette.inkMuted) }
+            }
+            .padding(.horizontal, Space.s).frame(height: 30)
+            .gitRow(selected: mode == value)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(mode == value ? .isSelected : [])
     }
 
     private func relative(_ path: String) -> String {
@@ -4371,11 +3736,12 @@ private struct GitManagerView: View {
     private var centerPanel: some View {
         VStack(spacing: 0) {
             let changeCount = model.snapshot?.changes.count ?? 0
-            Picker("Repository panel", selection: $mode) {
-                Text(changeCount > 0 ? "Working Copy (\(changeCount))" : "Working Copy").tag(0)
-                Text("History").tag(1)
+            Picker("Khung kho mã", selection: $mode) {
+                Text(changeCount > 0 ? "Working copy (\(changeCount))" : "Working copy").tag(0)
+                Text("Lịch sử").tag(1)
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
 
@@ -4384,10 +3750,10 @@ private struct GitManagerView: View {
                 VStack(spacing: 8) {
                     Image(systemName: "folder.badge.questionmark")
                         .font(.system(size: 32))
-                        .foregroundStyle(.secondary)
-                    Text(model.busy ? "Loading repository…" : "Select a repository to inspect")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AppPalette.inkMuted)
+                    Text(model.busy ? "Đang mở kho mã…" : "Chọn một kho mã để xem")
+                        .font(GPType.body)
+                        .foregroundStyle(AppPalette.inkMuted)
                 }
                 Spacer()
             } else if mode == 0 {
@@ -4403,10 +3769,10 @@ private struct GitManagerView: View {
         VStack(spacing: 0) {
             fileSection(staged: true)
                 .frame(maxHeight: .infinity)
-            Divider()
+            Hairline()
             fileSection(staged: false)
                 .frame(maxHeight: .infinity)
-            Divider()
+            Hairline()
             commitBox
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4422,35 +3788,35 @@ private struct GitManagerView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Commit Message", systemImage: "quote.bubble")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
+                Text("Nội dung commit")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppPalette.inkMuted)
                 Spacer()
                 if amend {
-                    Text("Amending latest commit")
-                        .font(.caption2.bold())
+                    Text("Đang amend commit mới nhất")
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(AppPalette.amber)
                 }
                 if totalCountToCommit > 0 {
                     HStack(spacing: 4) {
                         if stashOnCommit {
-                            Text("\(allChanges.count) files (all)")
-                                .font(.caption2.bold().monospacedDigit())
+                            Text("\(allChanges.count) file (tất cả)")
+                                .font(GPType.meta.monospacedDigit())
                                 .foregroundStyle(AppPalette.amber)
                         } else {
                             if stagedCount > 0 {
-                                Text("\(stagedCount) staged")
-                                    .font(.caption2.monospacedDigit())
+                                Text("\(stagedCount) đã stage")
+                                    .font(GPType.meta.monospacedDigit())
                                     .foregroundStyle(AppPalette.mint)
                             }
                             if stagedCount > 0 && selectedCount > 0 {
                                 Text("+")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .font(GPType.meta)
+                                    .foregroundStyle(AppPalette.inkMuted)
                             }
                             if selectedCount > 0 {
-                                Text("\(selectedCount) unstage đã chọn")
-                                    .font(.caption2.monospacedDigit())
+                                Text("\(selectedCount) chưa stage, đã chọn")
+                                    .font(GPType.meta.monospacedDigit())
                                     .foregroundStyle(AppPalette.blue)
                             }
                         }
@@ -4459,22 +3825,21 @@ private struct GitManagerView: View {
             }
 
             TextEditor(text: $commitMessage)
-                .font(.system(size: 12))
+                .font(GPType.body)
+                .scrollContentBackground(.hidden)
                 .frame(minHeight: 65, maxHeight: 110)
-                .accessibilityLabel("Commit message")
-                .padding(4)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+                .accessibilityLabel("Nội dung commit")
+                .padding(6)
+                .background(AppPalette.raised, in: RoundedRectangle(cornerRadius: Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(AppPalette.controlEdge, lineWidth: 1))
 
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: $pushImmediately) {
                     HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .foregroundStyle(AppPalette.blue)
-                        Text("Push changes immediately to")
-                            .font(.caption)
-                        Text(model.snapshot?.repository.branch ?? "current branch")
-                            .font(.caption.monospaced().bold())
+                        Text("Push ngay lên")
+                            .font(GPType.meta)
+                        Text(model.snapshot?.repository.branch ?? "nhánh hiện tại")
+                            .font(GPType.mono)
                             .foregroundStyle(AppPalette.blue)
                     }
                 }
@@ -4482,19 +3847,15 @@ private struct GitManagerView: View {
                 .help("Tự động push commit lên remote branch sau khi commit thành công")
 
                 Toggle(isOn: $stashOnCommit) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "archivebox.fill")
-                            .foregroundStyle(AppPalette.amber)
-                        Text("Stash lại theo commit (gồm cả unstage & stage)")
-                            .font(.caption)
-                    }
+                    Text("Stash một bản trước khi commit").font(GPType.meta)
                 }
                 .toggleStyle(.checkbox)
                 .help("Tự động stash toàn bộ code làm backup trước khi commit, bao gồm tất cả file unstage và stage")
 
                 HStack {
-                    Toggle("Amend latest", isOn: $amend)
-                        .font(.caption)
+                    Toggle("Amend commit cuối", isOn: $amend)
+                        .lineLimit(1)
+                        .font(GPType.meta)
                         .disabled(model.snapshot?.commits.isEmpty != false)
 
                     Spacer()
@@ -4503,25 +3864,23 @@ private struct GitManagerView: View {
                         if amend { confirmAmend = true } else { commit() }
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: amend ? "arrow.triangle.2.circlepath" : (pushImmediately ? "arrow.up.circle.fill" : "checkmark"))
                             Text(amend ? (pushImmediately ? "Amend & Push" : "Amend Commit") : (pushImmediately ? "Commit & Push" : "Commit"))
-                                .bold()
+                                .fontWeight(.semibold)
                             if totalCountToCommit > 0 {
                                 Text("(\(totalCountToCommit))")
-                                    .font(.caption.monospacedDigit())
+                                    .font(GPType.meta.monospacedDigit())
                             }
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppPalette.blue)
-                    .controlSize(.regular)
+                    .buttonStyle(.primaryAction)
+                    .fixedSize()
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(
                         commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                         (!amend && totalCountToCommit == 0) ||
                         hasConflicts
                     )
-                    .help("Commit staged changes and selected unstaged changes (⌘⏎)")
+                    .help("Commit phần đã stage và các file chưa stage đã chọn (⌘⏎)")
                 }
             }
         }
@@ -4570,27 +3929,8 @@ private struct GitManagerView: View {
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Label(staged ? "STAGED CHANGES" : "UNSTAGED CHANGES",
-                      systemImage: staged ? "tray.and.arrow.down.fill" : "pencil.and.outline")
-                    .font(.caption.bold())
-                    .tracking(1.0)
-                    .foregroundStyle(.secondary)
-
-                Text("\(files.count)")
-                    .font(.caption2.bold().monospacedDigit())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        files.isEmpty
-                            ? Color.secondary.opacity(0.12)
-                            : (staged ? AppPalette.mint.opacity(0.18) : AppPalette.amber.opacity(0.18)),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(
-                        files.isEmpty
-                            ? Color.secondary
-                            : (staged ? AppPalette.mint : AppPalette.amber)
-                    )
+                Text(staged ? "Đã stage" : "Chưa stage").font(GPType.control)
+                Text("\(files.count)").font(GPType.meta).monospacedDigit().foregroundStyle(AppPalette.inkMuted)
 
                 Spacer()
 
@@ -4598,11 +3938,10 @@ private struct GitManagerView: View {
                     Button {
                         model.unstage(nil)
                     } label: {
-                        Label("Unstage All", systemImage: "minus.circle")
-                            .font(.caption)
+                        Text("Unstage tất cả").font(GPType.meta)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.quiet)
+                    .fixedSize()
                     .disabled(files.isEmpty)
                 } else {
                     let allChecked = !files.isEmpty && files.allSatisfy { selectedUnstagedPaths.contains($0.path) }
@@ -4618,39 +3957,38 @@ private struct GitManagerView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: allChecked ? "checkmark.square.fill" : (someChecked ? "minus.square.fill" : "square"))
-                                    .foregroundStyle(allChecked || someChecked ? AppPalette.blue : Color.secondary)
-                                Text(allChecked ? "Uncheck all" : "Check all")
-                                    .font(.caption.bold())
+                                    .foregroundStyle(allChecked || someChecked ? AppPalette.blue : AppPalette.inkMuted)
+                                Text(allChecked ? "Bỏ chọn hết" : "Chọn hết")
+                                    .font(GPType.meta)
                             }
+                            .padding(.horizontal, 6).frame(height: 28)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(RowButtonStyle(radius: Radius.control))
+                        .fixedSize()
                         .disabled(files.isEmpty)
-                        .help("Check all / Uncheck all unstaged files for commit")
+                        .help("Chọn hoặc bỏ chọn mọi file chưa stage để commit")
 
                         Button {
                             model.perform(["add", "--all"])
                         } label: {
-                            Label("Stage All", systemImage: "plus.circle.fill")
-                                .font(.caption.bold())
+                            Text("Stage tất cả").font(GPType.meta)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(AppPalette.blue)
-                        .controlSize(.small)
+                        .buttonStyle(.quiet)
+                        .fixedSize()
                         .disabled(files.isEmpty)
                     }
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color.secondary.opacity(0.04))
+            .background(AppPalette.subtleFill)
 
             if files.isEmpty {
                 VStack(spacing: 4) {
                     Spacer().frame(height: 18)
-                    Text(staged ? "No staged changes" : "Working tree clean")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(staged ? "Chưa stage thay đổi nào" : "Không có thay đổi")
+                        .font(GPType.meta)
+                        .foregroundStyle(AppPalette.inkMuted)
                     Spacer().frame(height: 18)
                 }
                 .frame(maxWidth: .infinity)
@@ -4683,18 +4021,18 @@ private struct GitManagerView: View {
                 } label: {
                     Image(systemName: isUnstagedChecked ? "checkmark.square.fill" : "square")
                         .font(.system(size: 13.5))
-                        .foregroundStyle(isUnstagedChecked ? AppPalette.blue : Color.secondary.opacity(0.6))
+                        .foregroundStyle(isUnstagedChecked ? AppPalette.blue : AppPalette.inkMuted)
                         .frame(width: 18, height: 18)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(isUnstagedChecked ? "Bỏ chọn file này" : "Chọn file này để commit (sẽ tự stage khi commit)")
-                .accessibilityLabel(isUnstagedChecked ? "Deselect \(file.filename) for commit" : "Select \(file.filename) for commit")
+                .accessibilityLabel(isUnstagedChecked ? "Bỏ chọn \(file.filename)" : "Chọn \(file.filename) để commit")
             }
 
             Button {
                 if isDiffCollapsed {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    withAnimation(reduceMotion ? nil : Motion.sidebar) {
                         isDiffCollapsed = false
                     }
                 }
@@ -4708,10 +4046,10 @@ private struct GitManagerView: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(isUnstagedChecked ? AppPalette.blue : .primary)
                             .lineLimit(1)
-                        if !file.directory.isEmpty {
-                            Text(file.directory)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                        if !folder(of: file).isEmpty {
+                            Text(folder(of: file))
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppPalette.inkMuted)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -4722,7 +4060,7 @@ private struct GitManagerView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("View \(staged ? "staged" : "unstaged") diff for \(file.path)")
+            .accessibilityLabel("Xem diff \(staged ? "đã stage" : "chưa stage") của \(file.path)")
 
             Button {
                 if staged {
@@ -4733,7 +4071,7 @@ private struct GitManagerView: View {
             } label: {
                 Image(systemName: staged ? "minus.circle" : "plus.circle.fill")
                     .font(.system(size: 13))
-                    .foregroundStyle(staged ? Color.secondary : AppPalette.mint)
+                    .foregroundStyle(staged ? AppPalette.inkMuted : AppPalette.mint)
             }
             .buttonStyle(.plain)
             .help(staged ? "Unstage \(file.filename)" : "Stage \(file.filename)")
@@ -4749,18 +4087,14 @@ private struct GitManagerView: View {
                         .foregroundStyle(AppPalette.red.opacity(0.85))
                 }
                 .buttonStyle(.plain)
-                .help("Discard unstaged changes in \(file.filename)")
-                .accessibilityLabel("Discard unstaged changes to \(file.path)")
+                .help("Bỏ thay đổi chưa stage của \(file.filename)")
+                .accessibilityLabel("Bỏ thay đổi chưa stage của \(file.path)")
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
-        .background(
-            isSelected
-                ? AppPalette.blue.opacity(0.12)
-                : (isUnstagedChecked ? AppPalette.blue.opacity(0.05) : Color.clear)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .gitRow(selected: isSelected)
+        .padding(.horizontal, Space.xs)
         .contextMenu {
             if staged {
                 Button {
@@ -4777,7 +4111,7 @@ private struct GitManagerView: View {
                         selectedUnstagedPaths.insert(file.path)
                     }
                 } label: {
-                    Label(isChecked ? "Deselect for Commit" : "Select for Commit", systemImage: isChecked ? "xmark.square" : "checkmark.square")
+                    Label(isChecked ? "Bỏ chọn khỏi commit" : "Chọn để commit", systemImage: isChecked ? "xmark.square" : "checkmark.square")
                 }
 
                 Button {
@@ -4794,19 +4128,19 @@ private struct GitManagerView: View {
                     discard = file
                     confirmDiscard = true
                 } label: {
-                    Label("Discard Changes…", systemImage: "arrow.uturn.backward.circle")
+                    Label("Bỏ thay đổi…", systemImage: "arrow.uturn.backward.circle")
                 }
             }
 
             Button {
                 if isDiffCollapsed {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    withAnimation(reduceMotion ? nil : Motion.sidebar) {
                         isDiffCollapsed = false
                     }
                 }
                 model.inspect(file: file, staged: staged)
             } label: {
-                Label("View Diff", systemImage: "doc.text.magnifyingglass")
+                Label("Xem diff", systemImage: "doc.text.magnifyingglass")
             }
 
             Divider()
@@ -4816,7 +4150,7 @@ private struct GitManagerView: View {
                 let fullPath = repoPath.isEmpty ? file.path : "\(repoPath)/\(file.path)"
                 NSWorkspace.shared.selectFile(fullPath, inFileViewerRootedAtPath: repoPath)
             } label: {
-                Label("Show in Finder", systemImage: "folder")
+                Label("Hiện trong Finder", systemImage: "folder")
             }
 
             Button {
@@ -4824,7 +4158,7 @@ private struct GitManagerView: View {
                 let fullPath = repoPath.isEmpty ? file.path : "\(repoPath)/\(file.path)"
                 NSWorkspace.shared.open(URL(fileURLWithPath: fullPath))
             } label: {
-                Label("Open File", systemImage: "arrow.up.forward.app")
+                Label("Mở file", systemImage: "arrow.up.forward.app")
             }
 
             Divider()
@@ -4833,7 +4167,7 @@ private struct GitManagerView: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(file.path, forType: .string)
             } label: {
-                Label("Copy Relative Path", systemImage: "doc.on.doc")
+                Label("Sao chép đường dẫn tương đối", systemImage: "doc.on.doc")
             }
 
             Button {
@@ -4842,7 +4176,7 @@ private struct GitManagerView: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(fullPath, forType: .string)
             } label: {
-                Label("Copy Full Path", systemImage: "doc.on.clipboard")
+                Label("Sao chép đường dẫn đầy đủ", systemImage: "doc.on.clipboard")
             }
         }
     }
@@ -4860,70 +4194,90 @@ private struct GitManagerView: View {
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text("COMMIT HISTORY")
-                    .font(.caption.bold())
-                    .tracking(1.0)
-                    .foregroundStyle(.secondary)
-
-                Text("\(commits.count)")
-                    .font(.caption2.bold().monospacedDigit())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(AppPalette.blue.opacity(0.12), in: Capsule())
-                    .foregroundStyle(AppPalette.blue)
-
+                Text("Commit").font(GPType.control)
+                Text("\(commits.count)").font(GPType.meta).monospacedDigit().foregroundStyle(AppPalette.inkMuted)
                 Spacer()
-
-                HStack(spacing: 4) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    TextField("Filter commits…", text: $historySearch)
-                        .textFieldStyle(.plain)
-                        .font(.caption)
-                    if !historySearch.isEmpty {
-                        Button { historySearch = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.2), lineWidth: 0.8))
-                .frame(width: 170)
+                SearchInput(label: "Lọc commit", prompt: "Lọc commit", text: $historySearch).frame(minWidth: 120, maxWidth: 220)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.secondary.opacity(0.04))
+            .padding(.horizontal, Space.m)
+            .padding(.vertical, Space.s)
 
-            Divider()
+            Hairline()
 
             if filteredCommits.isEmpty {
                 VStack(spacing: 6) {
                     Spacer().frame(height: 30)
                     Image(systemName: "clock")
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-                    Text("No commits found")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 18))
+                        .foregroundStyle(AppPalette.inkMuted)
+                    Text("Không có commit nào")
+                        .font(GPType.meta)
+                        .foregroundStyle(AppPalette.inkMuted)
                     Spacer()
                 }
                 .frame(maxWidth: .infinity)
             } else {
-                ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(filteredCommits.enumerated()), id: \.element.id) { index, commit in
-                            commitRow(commit: commit, row: rows[index])
+                // Rows fill the pane; many parallel branches make it scroll sideways.
+                let lanes = rows.map { max($0.before.count, $0.after.count) }.max() ?? 1
+                GeometryReader { pane in
+                    ScrollView([.vertical, .horizontal]) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(filteredCommits.enumerated()), id: \.element.id) { index, commit in
+                                commitRow(commit: commit, row: rows[index])
+                            }
                         }
+                        .frame(width: max(pane.size.width, CGFloat(lanes) * 16 + 252))
+                        .frame(minHeight: pane.size.height, alignment: .top)
                     }
                 }
             }
         }
+    }
+
+    /// Path inside the repository. `GitFileChange.directory` resolves it against the app's own folder.
+    private func folder(of file: GitFileChange) -> String { (file.path as NSString).deletingLastPathComponent }
+
+    private func commitDate(_ value: String) -> String {
+        guard let date = parsedDate(value) else { return value }
+        return date.formatted(.dateTime.hour().minute().day().month(.twoDigits).year().locale(Locale(identifier: "vi_VN")))
+    }
+
+    private func refNames(_ commit: GitCommit) -> [String] {
+        let names = commit.refs.components(separatedBy: ", ").filter { !$0.isEmpty }
+        return names.count > 2 ? Array(names.prefix(2)) + ["+\(names.count - 2)"] : names
+    }
+
+    private func refChip(_ name: String) -> some View {
+        let current = name.hasPrefix("HEAD"), tag = name.hasPrefix("tag: ")
+        let text = name.replacingOccurrences(of: "HEAD -> ", with: "").replacingOccurrences(of: "tag: ", with: "")
+        return HStack(spacing: 3) {
+            if tag { Image(systemName: "tag").font(.system(size: 9, weight: .semibold)) }
+            Text(text).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+        }
+        .foregroundStyle(current ? AppPalette.onFill : tag ? AppPalette.amber : AppPalette.mint)
+        .padding(.horizontal, 6).frame(height: 18)
+        .background(current ? AppPalette.accentFill : tag ? AppPalette.warningWash : AppPalette.successWash,
+                    in: RoundedRectangle(cornerRadius: Radius.key))
+        .help(name)
+    }
+
+    /// The Git model reports in English; its fixed sentences are shown in the app's language.
+    private var statusText: String {
+        let text = model.message
+        let known = [
+            "Repository refreshed.": "Đã tải lại kho mã.",
+            "Git operation completed.": "Thao tác Git đã xong.",
+            "Git operations completed successfully.": "Các thao tác Git đã xong.",
+            "Excluded repository filters reset.": "Đã hiện lại các kho mã bị ẩn.",
+            "Choose a folder to discover Git repositories, including nested repositories.": "Chọn thư mục để tìm kho Git, gồm cả kho lồng nhau.",
+            "No Git repositories found in the selected folders.": "Không có kho Git nào trong các thư mục đã chọn.",
+            "No repositories found. Bare repositories are not working copies.": "Không tìm thấy kho mã nào. Kho bare không phải là working copy."
+        ]
+        if let translated = known[text] { return translated }
+        guard text.hasPrefix("Found "), text.contains(" repositories") else { return text }
+        let numbers = text.split(whereSeparator: { !$0.isNumber }).map(String.init)
+        guard let found = numbers.first else { return text }
+        return "Tìm thấy \(found) kho mã" + (numbers.count > 1 ? ", đang ẩn \(numbers[1])." : ".")
     }
 
     private func commitRow(commit: GitCommit, row: GitGraphRow) -> some View {
@@ -4931,7 +4285,7 @@ private struct GitManagerView: View {
 
         return Button {
             if isDiffCollapsed {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                withAnimation(reduceMotion ? nil : Motion.sidebar) {
                     isDiffCollapsed = false
                 }
             }
@@ -4942,47 +4296,21 @@ private struct GitManagerView: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(String(commit.id.prefix(7)))
-                            .font(.system(size: 11, design: .monospaced).bold())
-                            .foregroundStyle(AppPalette.blue)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-
-                        if !commit.refs.isEmpty {
-                            Text(commit.refs)
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(AppPalette.mint)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(AppPalette.mint.opacity(0.15), in: Capsule())
-                                .lineLimit(1)
-                        }
-
-                        Spacer()
+                        ForEach(refNames(commit), id: \.self) { refChip($0) }
+                        Text(commit.message).font(GPType.control).lineLimit(1).frame(minWidth: 90, alignment: .leading)
                     }
-
-                    Text(commit.message)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    HStack(spacing: 4) {
-                        Image(systemName: "person.crop.circle")
-                            .font(.system(size: 10))
-                        Text(commit.author)
-                        Text("·")
-                        Text(commit.date)
+                    HStack(spacing: 6) {
+                        Text(String(commit.id.prefix(7))).font(GPType.mono).foregroundStyle(AppPalette.blue)
+                        Text("\(commit.author) · \(commitDate(commit.date))")
+                            .font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
                     }
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                 }
-                .frame(width: 360, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(height: 50)
             .padding(.horizontal, 6)
-            .background(isSelected ? AppPalette.blue.opacity(0.12) : Color.clear)
+            .gitRow(selected: isSelected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Commit \(commit.id.prefix(7)), \(commit.message), \(commit.author)")
@@ -4997,10 +4325,10 @@ private struct GitManagerView: View {
                         Text(file.filename)
                             .font(.system(size: 12, weight: .bold))
                             .lineLimit(1)
-                        if !file.directory.isEmpty {
-                            Text(file.directory)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                        if !folder(of: file).isEmpty {
+                            Text(folder(of: file))
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppPalette.inkMuted)
                                 .lineLimit(1)
                         }
                     }
@@ -5011,8 +4339,8 @@ private struct GitManagerView: View {
                         .font(.system(size: 12, weight: .bold))
                 } else {
                     Image(systemName: "doc.text.magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    Text("Diff Inspector")
+                        .foregroundStyle(AppPalette.inkMuted)
+                    Text("Diff")
                         .font(.system(size: 12, weight: .bold))
                 }
 
@@ -5025,31 +4353,31 @@ private struct GitManagerView: View {
                     Image(systemName: "doc.on.doc")
                 }
                 .buttonStyle(.plain)
-                .help("Copy diff to clipboard")
+                .help("Sao chép diff")
 
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    withAnimation(reduceMotion ? nil : Motion.sidebar) {
                         isDiffMaximized.toggle()
                     }
                 } label: {
                     Image(systemName: isDiffMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .foregroundStyle(isDiffMaximized ? AppPalette.mint : Color.primary)
+                        .foregroundStyle(isDiffMaximized ? AppPalette.mint : AppPalette.ink)
                 }
                 .buttonStyle(.plain)
-                .help(isDiffMaximized ? "Restore split view (⌘M)" : "Maximize diff viewer (⌘M)")
+                .help(isDiffMaximized ? "Về chế độ chia khung (⌘M)" : "Phóng to diff (⌘M)")
 
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    withAnimation(reduceMotion ? nil : Motion.sidebar) {
                         if isDiffMaximized { isDiffMaximized = false }
                         isDiffCollapsed = true
                     }
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(GPType.meta)
+                        .foregroundStyle(AppPalette.inkMuted)
                 }
                 .buttonStyle(.plain)
-                .help("Close diff panel (⌘3)")
+                .help("Đóng khung Diff (⌘3)")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -5058,59 +4386,69 @@ private struct GitManagerView: View {
             if let commit = model.selectedCommit {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(commit.message)
-                        .font(.callout.bold())
+                        .font(GPType.control)
                     HStack(spacing: 6) {
-                        Text(commit.author)
-                        Text("·")
-                        Text(commit.date)
+                        Text("\(commit.author) · \(commitDate(commit.date))").lineLimit(1)
                         Spacer()
-                        Button("Copy SHA") {
+                        Button("Sao chép SHA") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(commit.id, forType: .string)
                         }
                         .buttonStyle(.borderless)
-                        .font(.caption2)
+                        .font(GPType.meta)
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(GPType.meta)
+                    .foregroundStyle(AppPalette.inkMuted)
 
                     if !commit.parents.isEmpty {
-                        Text("Parents: \(commit.parents.joined(separator: ", "))")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                        Text("Commit cha: \(commit.parents.map { String($0.prefix(10)) }.joined(separator: ", "))")
+                            .help(commit.parents.joined(separator: "\n"))
+                            .textSelection(.enabled)
+                            .font(GPType.mono)
+                            .foregroundStyle(AppPalette.inkMuted)
                     }
                 }
                 .padding(10)
-                .background(Color.secondary.opacity(0.04))
+                .background(AppPalette.subtleFill)
             }
 
-            Divider()
+            Hairline()
 
-            ScrollView([.horizontal, .vertical]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    let lines = model.diff.components(separatedBy: "\n")
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        diffLineView(line)
+            if model.selectedFile == nil && model.selectedCommit == nil {
+                EmptyState(symbol: "doc.text.magnifyingglass", title: "Chưa chọn gì", message: "Chọn một file hoặc commit để xem thay đổi.") { EmptyView() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                GeometryReader { pane in
+                    ScrollView([.horizontal, .vertical]) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            let lines = model.diff.components(separatedBy: "\n")
+                            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                                diffLineView(line, width: pane.size.width)
+                            }
+                        }
+                        .padding(.vertical, Space.s)
+                        .frame(minWidth: pane.size.width, minHeight: pane.size.height, alignment: .topLeading)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func diffLineView(_ line: String) -> some View {
+    private func diffLineView(_ line: String, width: CGFloat) -> some View {
         let isHunk = line.hasPrefix("@@")
         let isAdd = line.hasPrefix("+") && !line.hasPrefix("+++")
         let isDel = line.hasPrefix("-") && !line.hasPrefix("---")
 
+        let isMeta = ["diff ", "index ", "--- ", "+++ ", "commit ", "Author", "Commit", "Merge: "].contains(where: line.hasPrefix)
+
         return Text(line.isEmpty ? " " : line)
-            .font(.system(size: 11, design: .monospaced))
+            .font(.system(size: 12, design: .monospaced))
             .textSelection(.enabled)
-            .foregroundStyle(isHunk ? AppPalette.blue : (isAdd ? AppPalette.mint : (isDel ? AppPalette.red : .primary)))
+            .foregroundStyle(isHunk ? AppPalette.blue : (isAdd ? AppPalette.mint : (isDel ? AppPalette.red : isMeta ? AppPalette.inkMuted : AppPalette.ink)))
             .padding(.horizontal, 10)
             .padding(.vertical, 1.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: width, maxWidth: .infinity, alignment: .leading)
             .background(
                 isHunk
                     ? AppPalette.blue.opacity(0.10)
@@ -5123,44 +4461,66 @@ private struct GitManagerView: View {
             if model.busy {
                 ProgressView().controlSize(.small)
             }
-            Text(model.message)
-                .font(.caption)
+            Text(statusText)
+                .font(GPType.meta)
                 .textSelection(.enabled)
                 .lineLimit(2)
             Spacer()
-            HStack(spacing: 8) {
-                Text("⌘1 Sidebar").font(.caption2).foregroundStyle(.secondary)
-                Text("⌘3 Diff").font(.caption2).foregroundStyle(.secondary)
-                Text("⌘M Maximize").font(.caption2).foregroundStyle(.secondary)
-                Text("⌘⏎ Commit").font(.caption2).foregroundStyle(.secondary)
+            HStack(spacing: Space.m) {
+                keyHint("⌘1", "Cột nhánh")
+                keyHint("⌘3", "Diff")
+                keyHint("⌘M", "Phóng to")
+                keyHint("⌘⏎", "Commit")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(AppPalette.surface.opacity(0.6))
+        .padding(.horizontal, Space.l)
+        .frame(minHeight: 32)
+    }
+
+    private func keyHint(_ keys: String, _ text: String) -> some View {
+        HStack(spacing: Space.xs) {
+            KeyHint(keys: keys)
+            Text(text).font(GPType.meta).foregroundStyle(AppPalette.inkMuted)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(text): \(keys)")
     }
 }
 
-private struct APIError: Decodable { let code: String?; let message: String? }
-private struct Envelope<T: Decodable>: Decodable { let success: Bool; let data: T?; let error: APIError? }
-private struct SessionData: Decodable { let csrfToken: String }
-private struct EmptyData: Decodable { let removed: Bool?; let executionId: String? }
-private struct PairingData: Decodable { let pairUrl: String }
-private struct WorkerBundleManifest: Decodable {
+struct APIError: Decodable { let code: String?; let message: String? }
+struct Envelope<T: Decodable>: Decodable { let success: Bool; let data: T?; let error: APIError? }
+struct EmptyData: Decodable { let removed: Bool?; let executionId: String? }
+struct PairingData: Decodable { let pairUrl: String }
+struct WorkerBundleManifest: Decodable {
     let protocolVersion: Int
     let supportsAutoMerge: Bool
     let sha256: String
     let sizeBytes: Int
 }
-private struct CancelledExecution: Decodable { let executionId: String; let status: String }
-private struct UpdateManifest: Decodable {
+struct CancelledExecution: Decodable { let executionId: String; let status: String }
+enum AppUpdateStep: Int, CaseIterable {
+    case download, verify, install, relaunch
+    var title: String { ["Tải", "Xác minh", "Cài", "Mở lại"][rawValue] }
+}
+/// Four lines written by update-app.sh: ok|failed, version, target, reason.
+struct AppUpdateResult {
+    let succeeded: Bool, version: String, target: String, reason: String
+    init?(_ text: String) {
+        let lines = text.components(separatedBy: "\n")
+        guard lines.count >= 3, ["ok", "failed"].contains(lines[0]) else { return nil }
+        succeeded = lines[0] == "ok"; version = lines[1]; target = lines[2]
+        reason = lines.dropFirst(3).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+struct UpdateManifest: Decodable {
     let version: String
     let downloadUrl: String
     let sha256: String
     let sizeBytes: Int
 }
 
-private final class SameOriginRedirects: NSObject, URLSessionTaskDelegate {
+final class SameOriginRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         guard let original = task.originalRequest?.url, let next = request.url,
@@ -5169,7 +4529,7 @@ private final class SameOriginRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
-private struct Account: Identifiable, Decodable {
+struct Account: Identifiable, Decodable, Equatable {
     let id: String
     let name: String
     let username: String?
@@ -5179,10 +4539,10 @@ private struct Account: Identifiable, Decodable {
     let expiresAt: String?
 }
 
-private struct OAuthStart: Decodable { let flowId: String; let authorizeUrl: String }
-private struct OAuthStatus: Decodable { let status: String; let error: String?; let account: Account? }
+struct OAuthStart: Decodable { let flowId: String; let authorizeUrl: String }
+struct OAuthStatus: Decodable { let status: String; let error: String?; let account: Account? }
 
-private struct Worker: Identifiable, Decodable {
+struct Worker: Identifiable, Decodable, Equatable {
     let id: String
     let name: String
     let state: String
@@ -5193,7 +4553,7 @@ private struct Worker: Identifiable, Decodable {
     let activeExecutionId: String?
 }
 
-private struct Rules: Decodable {
+struct Rules: Decodable, Equatable {
     let repositories: [String]
     let authorWhitelist: [String]
     let authorBlacklist: [String]?
@@ -5209,7 +4569,7 @@ private struct Rules: Decodable {
     let minApprovalsNeeded: Int?
 }
 
-private struct Job: Identifiable, Decodable {
+struct Job: Identifiable, Decodable, Equatable {
     let id: String
     let name: String
     let description: String?
@@ -5224,7 +4584,7 @@ private struct Job: Identifiable, Decodable {
     let lastRunAt: String?
 }
 
-private struct ExecutionLog: Identifiable, Decodable {
+struct ExecutionLog: Identifiable, Decodable, Equatable {
     let id: String
     let executionId: String
     let jobId: String
@@ -5235,7 +4595,7 @@ private struct ExecutionLog: Identifiable, Decodable {
     let failureReason: String?
 }
 
-private struct WorkerRun: Identifiable, Decodable {
+struct WorkerRun: Identifiable, Decodable, Equatable {
     var id: String { executionId }
     let executionId: String
     let jobId: String
@@ -5250,7 +4610,7 @@ private struct WorkerRun: Identifiable, Decodable {
     let result: RunSummary?
 }
 
-private struct RunSummary: Decodable {
+struct RunSummary: Decodable, Equatable {
     let repositoriesScanned: Int
     let pullRequestsScanned: Int
     let matched: Int
@@ -5263,11 +4623,11 @@ private struct RunSummary: Decodable {
     let failureReason: String?
 }
 
-private enum SessionDestination: Hashable {
+enum SessionDestination: Hashable {
     case local, newAccount, account(String)
 }
 
-private struct BitbucketLoginRequest: Identifiable {
+struct BitbucketLoginRequest: Identifiable {
     let id = UUID()
     var pasteFirst = false
     var destination: SessionDestination?
@@ -5275,7 +4635,7 @@ private struct BitbucketLoginRequest: Identifiable {
     var forPipeline = true
 }
 
-private struct AccountDraft {
+struct AccountDraft {
     var id: String?
     var name = ""
     var username = ""
@@ -5304,7 +4664,7 @@ private struct AccountDraft {
     }
 }
 
-private struct JobDraft {
+struct JobDraft {
     var id: String?
     var name = ""
     var description = ""
@@ -5360,7 +4720,7 @@ private struct JobDraft {
     }
 }
 
-private struct PipelineConfig: Codable, Equatable {
+struct PipelineConfig: Codable, Equatable {
     var repository: String = "msm-software/digifact-utilities"
     var branch: String = "devops"
     var authType: String = "account" // "account" | "session" | "token"
@@ -5371,7 +4731,7 @@ private struct PipelineConfig: Codable, Equatable {
     var csrfToken: String = ""
 }
 
-private struct PipelineTriggerLog: Identifiable, Codable {
+struct PipelineTriggerLog: Identifiable, Codable {
     var id: String = UUID().uuidString
     var timestamp: String
     var env: String // dev, qc, uat, demo
@@ -5384,7 +4744,7 @@ private struct PipelineTriggerLog: Identifiable, Codable {
     var message: String
 }
 
-private struct ServerActionConfirmation: Identifiable {
+struct ServerActionConfirmation: Identifiable {
     var id: String { "\(env)-\(action)-\(services)" }
     let env: String
     let action: String
@@ -5394,7 +4754,7 @@ private struct ServerActionConfirmation: Identifiable {
     let message: String
 }
 
-private struct AlertInfo: Identifiable {
+struct AlertInfo: Identifiable {
     let id = UUID()
     let title: String
     let message: String
@@ -5402,7 +4762,7 @@ private struct AlertInfo: Identifiable {
     let url: String?
 }
 
-private let kAvailableServices: [String] = [
+let kAvailableServices: [String] = [
     "core-fe",
     "core-identity",
     "core-laboratory",
@@ -5420,7 +4780,7 @@ private let kAvailableServices: [String] = [
 
 // MARK: - Unsuccessful PRs & Build Status Models
 
-private struct PRBuildStatusItem: Identifiable, Codable {
+struct PRBuildStatusItem: Identifiable, Codable {
     var id: String { uuid ?? (key + "-" + name) }
     var key: String = ""
     var name: String = ""
@@ -5440,13 +4800,13 @@ private struct PRBuildStatusItem: Identifiable, Codable {
 
 }
 
-private struct PRPollInfo {
+struct PRPollInfo {
     var loading = false
     var updated: Date?
     var error = ""
 }
 
-private struct UnsuccessfulPullRequest: Identifiable, Codable {
+struct UnsuccessfulPullRequest: Identifiable, Codable {
     let id: Int
     var title: String
     var description: String?
@@ -5489,14 +4849,24 @@ enum VpnConnectionStatus: String {
     case checking = "CHECKING"
 }
 
-@MainActor private final class AppModel: ObservableObject {
+@MainActor final class AppModel: ObservableObject {
     @Published var server = UserDefaults.standard.string(forKey: "controlPlaneOrigin") ?? "https://bot.approve.mymind.bond"
     @Published var password = ""
     @Published var rememberPassword = true
     @Published var authenticated = false
     @Published var busy = false
     @Published var needsReauth = false
-    @Published var message = ""
+    @Published var message = "" { didSet { messageIsError = false } }
+    @Published private(set) var messageIsError = false
+    /// A saved password is being used to sign in; the app shell is already on screen.
+    @Published private(set) var restoring = false
+    /// Why the control plane cannot be reached right now. Data already on screen stays.
+    @Published private(set) var connectionIssue = ""
+    @Published private(set) var lastRefreshAt: Date?
+    private var restoreTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var lastResumeAt = Date.distantPast
+    private var networkWasDown = false
     @Published var accounts: [Account] = []
     @Published var oauthMessage = ""
     @Published var oauthConnecting = false
@@ -5511,6 +4881,8 @@ enum VpnConnectionStatus: String {
     @Published var availableUpdate: UpdateManifest?
     @Published var updateBusy = false
     @Published var updateMessage = ""
+    @Published private(set) var updateStep: AppUpdateStep?
+    @Published private(set) var updateChecking = false
     @Published var pipelineConfig = PipelineConfig()
     @Published var teamsConfig = TeamsNotificationConfig()
     @Published var teamsStatus = "Chưa bật thông báo Teams"
@@ -5579,10 +4951,10 @@ enum VpnConnectionStatus: String {
     @Published var vpnGatewayIp: String = UserDefaults.standard.string(forKey: "vpnGatewayIp") ?? "115.78.233.162"
     @Published var vpnAutoReconnect: Bool = UserDefaults.standard.object(forKey: "vpnAutoReconnect") as? Bool ?? true
     @Published var vpnStatus: VpnConnectionStatus = .checking
-    @Published var vpnLatencyMs: Double? = nil
+    /// Separate because it changes every 2 s: only the number in Settings redraws, not the window.
+    let vpnLatency = VpnLatency()
     @Published var vpnTunnelIp: String? = nil
     @Published var vpnTunnelInterface: String? = nil
-    @Published var vpnLastChecked: Date? = nil
     @Published var vpnReconnectAttempts: Int = 0
     @Published var vpnStatusMessage: String = "Đang kiểm tra kết nối VPN..."
     @Published var vpnProbing: Bool = false
@@ -5590,7 +4962,13 @@ enum VpnConnectionStatus: String {
     private let pathMonitor = NWPathMonitor()
     private let pathMonitorQueue = DispatchQueue(label: "com.hungnv.vpn-path-monitor")
     private var historyGeneration = 0
-    private var csrf = ""
+    private var historyWorkerId = ""
+    private lazy var controlPlane = ControlPlaneSession(
+        savedPassword: { [weak self] in self?.savedPassword() },
+        transport: { [session] request in
+            let (data, response) = try await session.data(for: request)
+            return .init(data: data, status: (response as? HTTPURLResponse)?.statusCode ?? 500)
+        })
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieAcceptPolicy = .always
@@ -5618,14 +4996,32 @@ enum VpnConnectionStatus: String {
     init() {
         loadPipelineConfig()
         loadTeamsConfig()
-        pathMonitor.pathUpdateHandler = { [weak self] _ in
+        // Known before the first frame, so a remembered password never flashes the sign-in form.
+        restoring = hasSavedPassword
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
             Task { @MainActor [weak self] in
-                await self?.checkVpnHealth()
+                guard let self else { return }
+                if online && networkWasDown { await resume() }
+                networkWasDown = !online
+                await checkVpnHealth()
             }
         }
         pathMonitor.start(queue: pathMonitorQueue)
-        Task { [weak self] in
-            await self?.checkVpnHealth()
+    }
+
+    private func report(_ error: Error) {
+        message = Self.describe(error)
+        messageIsError = true
+    }
+
+    private static func describe(_ error: Error) -> String {
+        guard let error = error as? URLError else { return error.localizedDescription }
+        switch error.code {
+        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed: return "Mất kết nối mạng. App sẽ tự thử lại."
+        case .timedOut: return "Server không phản hồi kịp. App sẽ tự thử lại."
+        case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: return "Không kết nối được tới server. App sẽ tự thử lại."
+        default: return error.localizedDescription
         }
     }
 
@@ -5661,10 +5057,60 @@ enum VpnConnectionStatus: String {
         }
     }
 
-    func restoreLogin() async {
-        guard !authenticated, !busy, let saved = savedPassword() else { return }
-        password = saved
-        await login()
+    /// Signs in with the saved password and keeps trying while the server or network is down.
+    func restoreLogin() {
+        guard !authenticated, let origin, let saved = savedPassword() else { restoring = false; return }
+        restoring = true
+        restoreTask?.cancel()
+        restoreTask = Task {
+            var delay = 2
+            while !Task.isCancelled {
+                do {
+                    switch try await controlPlane.signIn(origin: origin, password: saved) {
+                    case .accepted:
+                        enter()
+                        return
+                    case .rejected:
+                        restoring = false
+                        message = "Mật khẩu đã lưu không còn đúng. Nhập lại mật khẩu để tiếp tục."
+                        messageIsError = true
+                        return
+                    case .unavailable(let reply):
+                        connectionIssue = Self.failureText(reply, path: "")
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    connectionIssue = Self.describe(error)
+                }
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(delay * 2, 30)
+            }
+        }
+    }
+
+    /// Leaves the automatic sign-in to type another password or server address.
+    func showLoginForm() {
+        restoreTask?.cancel()
+        controlPlane.forget()
+        restoring = false
+        connectionIssue = ""
+    }
+
+    private func enter() {
+        authenticated = true; needsReauth = false; restoring = false; connectionIssue = ""
+        Task { await refresh() }
+        Task { await fetchUnsuccessfulPRs() }
+    }
+
+    /// After sleep or a network change: old sockets are dead and the session has probably expired.
+    func resume() async {
+        guard Date().timeIntervalSince(lastResumeAt) > 3 else { return }
+        lastResumeAt = Date()
+        await session.flush()
+        if restoring { restoreLogin(); return }
+        guard authenticated, !needsReauth else { return }
+        await refresh()
+        await fetchUnsuccessfulPRs()
     }
 
     private var origin: URL? {
@@ -5675,47 +5121,96 @@ enum VpnConnectionStatus: String {
         return url
     }
 
-    func checkForUpdate() async {
-        guard !updateBusy, let base = origin,
-              let url = URL(string: "/api/mac-app/latest", relativeTo: base)?.absoluteURL else { return }
-        do {
-            let (data, response) = try await session.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 4096,
-                  let envelope = try? JSONDecoder().decode(Envelope<UpdateManifest>.self, from: data),
-                  envelope.success, let manifest = envelope.data,
-                  manifest.version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil,
-                  manifest.version.compare(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0", options: .numeric) == .orderedDescending,
-                  (manifest.downloadUrl == "/downloads/Bitbucket-PR-Approver-\(manifest.version)-macOS.zip" ||
-                   manifest.downloadUrl == "/downloads/GitPulse-\(manifest.version)-macOS.zip"),
-                  manifest.sha256.range(of: #"^[a-fA-F0-9]{64}$"#, options: .regularExpression) != nil,
-                  (100_000...100_000_000).contains(manifest.sizeBytes) else { return }
-            availableUpdate = manifest
-        } catch { /* Update checks must not interrupt job management. */ }
+    static let installLocation = URL(fileURLWithPath: "/Applications/GitPulse.app", isDirectory: true)
+    static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0" }
+    private static let updateResultFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("GitPulse/update-result.txt")
+
+    /// Tells how the update that restarted the app ended.
+    func reportFinishedUpdate() {
+        guard let text = try? String(contentsOf: Self.updateResultFile, encoding: .utf8) else { return }
+        try? FileManager.default.removeItem(at: Self.updateResultFile)
+        guard let result = AppUpdateResult(text) else { return }
+        if result.succeeded {
+            message = "Đã cập nhật lên \(result.version) · \(result.target)"
+        } else {
+            message = "Chưa cài được bản \(result.version), app vẫn là bản cũ. \(result.reason)"
+            messageIsError = true
+        }
     }
 
+    /// `manual` also reports "nothing new" and failures; the background check stays silent.
+    func checkForUpdate(manual: Bool = false) async {
+        guard !updateChecking else { return }
+        updateChecking = true
+        defer { updateChecking = false }
+        if manual { updateMessage = "" }
+        do {
+            let found = try await fetchUpdate()
+            if let found { availableUpdate = found }
+            else if manual { updateMessage = "Bạn đang dùng bản mới nhất (\(Self.version))." }
+        } catch {
+            if manual { updateMessage = "Chưa kiểm tra được bản mới. " + Self.describe(error) }
+        }
+    }
+
+    private func fetchUpdate() async throws -> UpdateManifest? {
+        guard !updateBusy, let base = origin,
+              let url = URL(string: "/api/mac-app/latest", relativeTo: base)?.absoluteURL else { return nil }
+        let (data, response) = try await session.data(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 4096,
+              let envelope = try? JSONDecoder().decode(Envelope<UpdateManifest>.self, from: data),
+                  envelope.success, let manifest = envelope.data,
+                  manifest.version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil,
+                                    (manifest.downloadUrl == "/downloads/Bitbucket-PR-Approver-\(manifest.version)-macOS.zip" ||
+                   manifest.downloadUrl == "/downloads/GitPulse-\(manifest.version)-macOS.zip"),
+                  manifest.sha256.range(of: #"^[a-fA-F0-9]{64}$"#, options: .regularExpression) != nil,
+                  (100_000...100_000_000).contains(manifest.sizeBytes) else { throw updateError("Server trả thông tin bản mới không hợp lệ.") }
+        return manifest.version.compare(Self.version, options: .numeric) == .orderedDescending ? manifest : nil
+    }
+
+    /// Always installs the one copy in /Applications, wherever this copy was opened from.
     func installUpdate() async {
         guard !updateBusy, let manifest = availableUpdate, let base = origin,
               let url = URL(string: manifest.downloadUrl, relativeTo: base)?.absoluteURL,
               url.originString == base.originString else { return }
         updateBusy = true
-        updateMessage = "Đang tải bản \(manifest.version)…"
+        updateMessage = ""
+        updateStep = .download
         do {
-            let (downloaded, response) = try await session.download(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw updateError("Tải bản cập nhật thất bại.") }
+            let target = Self.installLocation
+            guard let bundledHelper = Bundle.main.url(forResource: "update-app", withExtension: "sh") else {
+                throw updateError("Bản app hiện tại thiếu trình cập nhật. Hãy tải bản mới từ website.")
+            }
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            if NSRunningApplication.runningApplications(withBundleIdentifier: "com.hungnv.bitbucket-pr-approver.mac")
+                .contains(where: { $0.processIdentifier != ownPID && $0.bundleURL?.path == target.path }) {
+                throw updateError("Một cửa sổ GitPulse khác đang chạy từ \(target.path). Thoát nó rồi thử lại.")
+            }
             let stage = FileManager.default.temporaryDirectory.appendingPathComponent("bitbucket-pr-update-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
+            let helper = stage.appendingPathComponent("update-app.sh")
+            try FileManager.default.copyItem(at: bundledHelper, to: helper)
+            // Before downloading: a folder we cannot write to must not cost a download.
+            do { try await runTool("/bin/zsh", [helper.path, "--preflight", target.path]) }
+            catch { throw updateError("Không ghi được vào \(target.path). App vẫn là bản cũ. \(error.localizedDescription)") }
+
+            let (downloaded, response) = try await session.download(from: url)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw updateError("Tải bản cập nhật thất bại. Thử lại sau ít phút.") }
             let archive = stage.appendingPathComponent("update.zip")
-            try FileManager.default.copyItem(at: downloaded, to: archive)
-            let bytes = try Data(contentsOf: archive)
-            guard bytes.count == manifest.sizeBytes,
-                  SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == manifest.sha256.lowercased() else {
-                throw updateError("File tải về không khớp SHA-256. Không cài đặt.")
-            }
-            updateMessage = "Đang xác minh ứng dụng…"
+            try FileManager.default.moveItem(at: downloaded, to: archive)
+
+            updateStep = .verify
+            let intact = try await Task.detached {
+                let bytes = try Data(contentsOf: archive)
+                return bytes.count == manifest.sizeBytes &&
+                    SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == manifest.sha256.lowercased()
+            }.value
+            guard intact else { throw updateError("File tải về không khớp SHA-256. Không cài đặt.") }
             let unpacked = stage.appendingPathComponent("unpacked", isDirectory: true)
             try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: false)
-            try runTool("/usr/bin/ditto", ["-xk", archive.path, unpacked.path])
+            try await runTool("/usr/bin/ditto", ["-xk", archive.path, unpacked.path])
             let candidatePulse = unpacked.appendingPathComponent("GitPulse.app", isDirectory: true)
             let candidateLegacy = unpacked.appendingPathComponent("Bitbucket PR Approver.app", isDirectory: true)
             let candidate = FileManager.default.fileExists(atPath: candidatePulse.path) ? candidatePulse : candidateLegacy
@@ -5724,49 +5219,22 @@ enum VpnConnectionStatus: String {
                   bundle.infoDictionary?["CFBundleShortVersionString"] as? String == manifest.version else {
                 throw updateError("Ứng dụng trong bản tải về không hợp lệ.")
             }
-            try runTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate.path])
-            guard let bundledHelper = Bundle.main.url(forResource: "update-app", withExtension: "sh") else {
-                throw updateError("Bản app hiện tại thiếu trình cập nhật. Hãy tải bản mới từ website.")
-            }
-            let helper = stage.appendingPathComponent("update-app.sh")
-            try FileManager.default.copyItem(at: bundledHelper, to: helper)
-            let targetPulse = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Applications/GitPulse.app", isDirectory: true)
-            let targetLegacy = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Applications/Bitbucket PR Approver.app", isDirectory: true)
-            let currentBundleURL = Bundle.main.bundleURL
-            let targetSystem = URL(fileURLWithPath: "/Applications/GitPulse.app", isDirectory: true)
-            let target: URL
-            if currentBundleURL.path == targetSystem.path {
-                target = targetSystem
-            } else if currentBundleURL.path == targetPulse.path || currentBundleURL.path == targetLegacy.path {
-                // Existing HOME installations update in place, never migrate or remove another copy.
-                target = currentBundleURL
-            } else {
-                target = currentBundleURL.lastPathComponent == "GitPulse.app" || FileManager.default.fileExists(atPath: targetPulse.path)
-                    ? targetPulse : targetLegacy
-            }
-            let preflight = Process()
-            let preflightError = Pipe()
-            preflight.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            preflight.arguments = [helper.path, "--preflight", target.path]
-            preflight.standardError = preflightError
-            try preflight.run()
-            let preflightDetails = preflightError.fileHandleForReading.readDataToEndOfFile()
-            preflight.waitUntilExit()
-            guard preflight.terminationStatus == 0 else {
-                let detail = String(data: preflightDetails, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                throw updateError("Không thể ghi bản cập nhật vào \(target.path). Ứng dụng vẫn đang chạy; không yêu cầu quyền quản trị. \(detail)")
-            }
+            try await runTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate.path])
+
+            updateStep = .install
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            process.arguments = [helper.path, candidate.path, target.path, String(ProcessInfo.processInfo.processIdentifier), manifest.version]
+            process.arguments = [helper.path, candidate.path, target.path, String(ownPID), manifest.version,
+                                 Bundle.main.bundleURL.path, Self.updateResultFile.path]
             try process.run()
+            updateStep = .relaunch
+            try? await Task.sleep(for: .milliseconds(600))
             // The helper cannot replace the bundle until this process exits. SwiftUI can keep
             // a sheet alive after terminate(_:) returns, so exit after the verified helper starts.
             Darwin.exit(EXIT_SUCCESS)
         } catch {
-            updateMessage = error.localizedDescription
+            updateMessage = Self.describe(error)
+            updateStep = nil
             updateBusy = false
         }
     }
@@ -5775,13 +5243,21 @@ enum VpnConnectionStatus: String {
         NSError(domain: "App Update", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    private func runTool(_ path: String, _ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw updateError("Không xác minh được bản cập nhật.") }
+    private func runTool(_ path: String, _ arguments: [String]) async throws {
+        let (status, detail) = try await Task.detached {
+            let process = Process()
+            let errors = Pipe()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = arguments
+            process.standardError = errors
+            try process.run()
+            let details = errors.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: details, as: UTF8.self))
+        }.value
+        guard status == 0 else {
+            throw updateError(detail.isEmpty ? "Không xác minh được bản cập nhật." : detail.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
     }
 
     private func localWorkerConfiguration() -> (url: URL, keychainAccount: String) {
@@ -5797,7 +5273,24 @@ enum VpnConnectionStatus: String {
         return (support.appendingPathComponent("gui-cloud/config.json"), "gui-cloud")
     }
 
+    /// Views ask for this many times per redraw, so the files are only read again after they change.
     var localWorkerId: String? {
+        let support = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/BitbucketPRWorker")
+        let stamps = ["config.json", "gui-cloud/config.json"].map { name -> String in
+            var info = stat()
+            guard stat(support.appendingPathComponent(name).path, &info) == 0 else { return "-" }
+            return "\(info.st_ino).\(info.st_size).\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+        }
+        let key = ([server] + stamps).joined(separator: "|")
+        if let cached = localWorkerCache, cached.key == key { return cached.id }
+        let id = readLocalWorkerId()
+        localWorkerCache = (key, id)
+        return id
+    }
+    private var localWorkerCache: (key: String, id: String?)?
+
+    private func readLocalWorkerId() -> String? {
         let configURL = localWorkerConfiguration().url
         guard let data = try? Data(contentsOf: configURL),
               let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -5810,83 +5303,123 @@ enum VpnConnectionStatus: String {
         guard let base = origin, let url = URL(string: path, relativeTo: base)?.absoluteURL else {
             throw NSError(domain: "App", code: 1, userInfo: [NSLocalizedDescriptionKey: "Dùng HTTPS, hoặc HTTP trên localhost."])
         }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: method == "GET" ? 20 : 60)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if method != "GET" && !csrf.isEmpty { request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token") }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        var (data, response) = try await session.data(for: request)
-        // A 503 without our JSON comes from the proxy: the backend never saw the request, so repeating it is safe.
-        // Background reads are polled again anyway; only wait for sign-in and for changes the user asked for.
-        if method != "GET" || path == "/api/session" {
-            for delay in [2, 4, 8, 10, 12] {
-                guard (response as? HTTPURLResponse)?.statusCode == 503,
-                      (try? JSONSerialization.jsonObject(with: data)) == nil else { break }
-                message = "Server Coolify đang tạm ngắt (503), app tự thử lại sau \(delay) giây…"
-                try await Task.sleep(for: .seconds(delay))
-                (data, response) = try await session.data(for: request)
-                message = ""
-            }
+        // Background reads are polled again anyway; only wait for changes the user asked for.
+        let (reply, ended) = try await controlPlane.send(request, origin: base, patient: method != "GET") { delay in
+            message = "Server Coolify đang tạm ngắt (503), app tự thử lại sau \(delay) giây…"
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 500
-        let envelope = try? JSONDecoder().decode(Envelope<T>.self, from: data)
-        guard (200..<300).contains(status), envelope?.success == true, let value = envelope?.data ?? emptyValue else {
-            if (status == 401 || status == 403) && path != "/api/session/login" { needsReauth = true }
-            let detail: String
-            if status == 404 && path.hasPrefix("/api/accounts") {
-                detail = "Server chưa có API account (HTTP 404). Cần deploy backend mới lên Coolify rồi thử lại."
-            } else if envelope?.error?.code == "WORKER_MAY_STILL_BE_RUNNING" {
-                detail = "Worker có thể vẫn đang xử lý lượt này. Restart Worker trên Mac, đợi heartbeat mới rồi thử hủy lại."
-            } else if envelope?.error?.code == "JOB_EXECUTION_ACTIVE" {
-                detail = "Job còn lượt chạy đang hoạt động. Vào Lịch sử chạy để hủy lượt treo an toàn trước khi xóa job."
-            } else if status == 401 || status == 403 {
-                detail = "Phiên đăng nhập hoặc quyền truy cập không còn hợp lệ (HTTP \(status)). Hãy đăng nhập lại."
-            } else if status == 503 && envelope == nil {
-                detail = "Server Coolify đang tạm ngắt (HTTP 503). Đợi khoảng 30 giây rồi thử lại."
-            } else if let error = envelope?.error?.message {
-                detail = "HTTP \(status): \(error)"
-            } else {
-                detail = "Server trả HTTP \(status) hoặc dữ liệu không hợp lệ. Vui lòng kiểm tra backend."
-            }
-            throw NSError(domain: "Control Plane", code: status, userInfo: [NSLocalizedDescriptionKey: detail])
+        if ended && authenticated { needsReauth = true }
+        let envelope = try? JSONDecoder().decode(Envelope<T>.self, from: reply.data)
+        guard (200..<300).contains(reply.status), envelope?.success == true, let value = envelope?.data ?? emptyValue else {
+            throw NSError(domain: "Control Plane", code: reply.status,
+                          userInfo: [NSLocalizedDescriptionKey: Self.failureText(reply, path: path)])
         }
+        update(\.needsReauth, false)
         return value
     }
 
-    func login() async {
-        busy = true; message = ""
-        let enteredPassword = password
-        do {
-            let session: SessionData = try await (password.isEmpty
-                ? call("GET", "/api/session")
-                : call("POST", "/api/session/login", ["password": password]))
-            csrf = session.csrfToken; password = ""; authenticated = true; needsReauth = false
-            if rememberPassword && !enteredPassword.isEmpty {
-                do { try storePassword(enteredPassword) }
-                catch { message = error.localizedDescription }
-            } else if !rememberPassword {
-                if let origin { AppSecureVault.remove("owner_password:" + origin.originString) }
-                if let query = passwordKeychainQuery { SecItemDelete(query as CFDictionary) }
-            }
-            UserDefaults.standard.set(server, forKey: "controlPlaneOrigin")
-            await refresh()
-        } catch { message = error.localizedDescription }
-        busy = false
+    private static func failureText(_ reply: ControlPlaneSession.Reply, path: String) -> String {
+        let status = reply.status
+        let error = (try? JSONDecoder().decode(Envelope<EmptyData>.self, from: reply.data))?.error
+        if status == 404 && path.hasPrefix("/api/accounts") {
+            return "Server chưa có API account (HTTP 404). Cần deploy backend mới lên Coolify rồi thử lại."
+        }
+        if error?.code == "WORKER_MAY_STILL_BE_RUNNING" {
+            return "Worker có thể vẫn đang xử lý lượt này. Restart Worker trên Mac, đợi heartbeat mới rồi thử hủy lại."
+        }
+        if error?.code == "JOB_EXECUTION_ACTIVE" {
+            return "Job còn lượt chạy đang hoạt động. Vào Lịch sử chạy để hủy lượt treo an toàn trước khi xóa job."
+        }
+        if error?.code == "AUTH_INVALID" { return "Sai mật khẩu. Kiểm tra lại rồi thử lần nữa." }
+        if reply.isSessionExpired { return "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }
+        if reply.isProxyOutage { return "Server Coolify đang tạm ngắt (HTTP 503). Đợi khoảng 30 giây rồi thử lại." }
+        if let text = error?.message { return "HTTP \(status): \(text)" }
+        return "Server trả HTTP \(status) hoặc dữ liệu không hợp lệ. Vui lòng kiểm tra backend."
     }
 
-    func refresh() async {
-        guard authenticated && !needsReauth else { return }
+    /// From the sign-in form.
+    func login() async {
+        guard !busy else { return }
+        guard let origin else {
+            message = "Dùng HTTPS, hoặc HTTP trên localhost."; messageIsError = true
+            return
+        }
+        busy = true; message = ""
+        defer { busy = false }
+        let entered = password
+        controlPlane.forget()
         do {
-            accounts = try await call("GET", "/api/accounts")
-            workers = try await call("GET", "/api/workers")
-            jobs = try await call("GET", "/api/jobs")
+            switch try await controlPlane.signIn(origin: origin, password: entered.isEmpty ? nil : entered) {
+            case .accepted: break
+            case .rejected(let reply), .unavailable(let reply):
+                message = entered.isEmpty && reply.isSessionExpired ? "Nhập mật khẩu để đăng nhập." : Self.failureText(reply, path: "")
+                messageIsError = true
+                return
+            }
+            password = ""
+            if rememberPassword && !entered.isEmpty {
+                do { try storePassword(entered) } catch { report(error) }
+            } else if !rememberPassword {
+                forgetPassword()
+            }
+            UserDefaults.standard.set(server, forKey: "controlPlaneOrigin")
+            enter()
+        } catch { report(error) }
+    }
+
+    private func forgetPassword() {
+        if let origin { AppSecureVault.remove("owner_password:" + origin.originString) }
+        if let query = passwordKeychainQuery { SecItemDelete(query as CFDictionary) }
+    }
+
+    /// For timers: skips when a refresh is already running.
+    /// The timers write the same values again and again; only a real change may redraw the window.
+    private func update<Value: Equatable>(_ path: ReferenceWritableKeyPath<AppModel, Value>, _ value: Value) {
+        if self[keyPath: path] != value { self[keyPath: path] = value }
+    }
+
+    func refreshIfIdle() async {
+        guard refreshTask == nil, !busy else { return }
+        await refresh()
+    }
+
+    /// Refreshes never overlap; a caller that arrives during one still gets data read after its own change.
+    func refresh() async {
+        while let running = refreshTask { await running.value }
+        let task = Task {
+            defer { refreshTask = nil }
+            await loadAll()
+        }
+        refreshTask = task
+        await task.value
+    }
+
+    private func loadAll() async {
+        guard authenticated && !needsReauth else { return }
+        async let accountList: [Account] = call("GET", "/api/accounts")
+        async let workerList: [Worker] = call("GET", "/api/workers")
+        async let jobList: [Job] = call("GET", "/api/jobs")
+        do {
+            let loaded = try await (accountList, workerList, jobList)
+            guard authenticated else { return }
+            update(\.accounts, loaded.0); update(\.workers, loaded.1); update(\.jobs, loaded.2)
             if pipelineConfig.selectedAccountId.isEmpty, pipelineConfig.cookie.isEmpty, pipelineConfig.token.isEmpty, let first = accounts.first {
                 selectAccountAndAutofill(first.id)
             }
-        } catch { message = error.localizedDescription }
+            update(\.connectionIssue, "")
+            // Shown as HH:mm, so publishing within the same minute would only redraw the window.
+            let now = Date()
+            if lastRefreshAt.map({ !Calendar.current.isDate($0, equalTo: now, toGranularity: .minute) }) ?? true { lastRefreshAt = now }
+        } catch {
+            guard authenticated else { return }
+            update(\.connectionIssue, Self.describe(error))
+        }
         await refreshHistory()
     }
 
@@ -5894,9 +5427,8 @@ enum VpnConnectionStatus: String {
         guard authenticated && !needsReauth else { return }
         historyGeneration += 1
         let generation = historyGeneration
-        historyLoading = true
-        defer { if generation == historyGeneration { historyLoading = false } }
-        historyError = ""
+        update(\.historyLoading, runs.isEmpty)
+        defer { if generation == historyGeneration { update(\.historyLoading, false) } }
         if selectedWorkerId.isEmpty {
             let localId = localWorkerId
             selectedWorkerId = workers.first(where: { $0.id == localId })?.id ??
@@ -5908,50 +5440,67 @@ enum VpnConnectionStatus: String {
             return
         }
         let id = selectedWorkerId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? selectedWorkerId
+        // Another Worker's history must not stay on screen; the same Worker's does, even when a read fails.
+        if historyWorkerId != selectedWorkerId { runs = []; logs = []; historyLoading = true; historyWorkerId = selectedWorkerId }
+        var problem = ""
         do {
             let fetched: [WorkerRun] = try await call("GET", "/api/worker-executions?limit=300&workerId=\(id)")
             guard generation == historyGeneration else { return }
-            runs = fetched
-            runHistoryAvailable = true
+            update(\.runs, fetched)
+            update(\.runHistoryAvailable, true)
         } catch {
             guard generation == historyGeneration else { return }
-            runs = []
             runHistoryAvailable = (error as NSError).code != 404
-            historyError = error.localizedDescription
+            problem = Self.describe(error)
         }
         do {
             let fetched: [ExecutionLog] = try await call("GET", "/api/worker-logs?limit=300&workerId=\(id)")
             guard generation == historyGeneration else { return }
-            logs = fetched
+            update(\.logs, fetched)
         } catch {
             guard generation == historyGeneration else { return }
-            logs = []
-            historyError = error.localizedDescription
+            problem = Self.describe(error)
         }
+        update(\.historyError, problem)
     }
 
     func reauthenticate(_ ownerPassword: String) async -> Bool {
+        guard let origin else { return false }
         busy = true; defer { busy = false }
         do {
-            let credential = ownerPassword.isEmpty ? savedPassword() ?? "" : ownerPassword
-            let session: SessionData = try await call("POST", "/api/session/login", ["password": credential])
-            csrf = session.csrfToken
+            switch try await controlPlane.signIn(origin: origin, password: ownerPassword.isEmpty ? savedPassword() : ownerPassword) {
+            case .accepted: break
+            case .rejected(let reply), .unavailable(let reply):
+                message = Self.failureText(reply, path: ""); messageIsError = true
+                return false
+            }
+            if rememberPassword && !ownerPassword.isEmpty { try storePassword(ownerPassword) }
             needsReauth = false
             message = "Đã đăng nhập lại."
+            Task { await refresh() }
             return true
         } catch {
-            message = error.localizedDescription
+            report(error)
             return false
         }
     }
 
     func logout() async {
-        let _: EmptyData? = try? await call("POST", "/api/session/logout", [:])
-        if let origin { AppSecureVault.remove("owner_password:" + origin.originString) }
-        if let query = passwordKeychainQuery { SecItemDelete(query as CFDictionary) }
+        restoreTask?.cancel()
+        if queueActive { toggleQueue(); queueLive = false }
+        // The server part must not delay leaving; it also may be unreachable.
+        let request = origin.flatMap { URL(string: "/api/session/logout", relativeTo: $0)?.absoluteURL }.map { url in
+            var request = URLRequest(url: url, timeoutInterval: 10)
+            request.httpMethod = "POST"
+            return request
+        }
+        forgetPassword()
+        controlPlane.forget()
         historyGeneration += 1
-        csrf = ""; authenticated = false; needsReauth = false; accounts = []; workers = []; jobs = []; logs = []; runs = []; runHistoryAvailable = true; historyError = ""; selectedWorkerId = ""
+        historyWorkerId = ""; lastRefreshAt = nil; connectionIssue = ""; restoring = false
+        authenticated = false; needsReauth = false; accounts = []; workers = []; jobs = []; logs = []; runs = []; runHistoryAvailable = true; historyError = ""; selectedWorkerId = ""
         message = ""
+        if let request { _ = try? await session.data(for: request) }
     }
 
     func resetServer() {
@@ -5960,18 +5509,8 @@ enum VpnConnectionStatus: String {
         message = ""
     }
 
-    /// The owner session often expires after a server restart; sign in again once with the saved password.
     private func storeAccount(_ draft: AccountDraft) async throws -> Account {
-        let path = draft.id.map { "/api/accounts/\($0)" } ?? "/api/accounts"
-        let method = draft.id == nil ? "POST" : "PUT"
-        if !needsReauth {
-            do { return try await call(method, path, draft.body) }
-            catch { guard needsReauth, hasSavedPassword else { throw error } }
-        }
-        guard await reauthenticate("") else {
-            throw NSError(domain: "Control Plane", code: 401, userInfo: [NSLocalizedDescriptionKey: "Phiên Control Plane đã hết hạn, cần đăng nhập lại: \(message)"])
-        }
-        return try await call(method, path, draft.body)
+        try await call(draft.id == nil ? "POST" : "PUT", draft.id.map { "/api/accounts/\($0)" } ?? "/api/accounts", draft.body)
     }
 
     func saveAccount(_ input: AccountDraft) async -> Bool {
@@ -5997,7 +5536,7 @@ enum VpnConnectionStatus: String {
             }
             message = "Đã lưu account. Token được mã hóa trên server và trong kho bảo mật của máy này."
             await refresh(); return true
-        } catch { message = error.localizedDescription; return false }
+        } catch { report(error); return false }
     }
 
     private func storeLocally(accountId: String, cookie: String, csrf: String, token: String) {
@@ -6086,7 +5625,7 @@ enum VpnConnectionStatus: String {
         do {
             let _: EmptyData = try await call("DELETE", "/api/accounts/\(id)")
             await refresh()
-        } catch { message = error.localizedDescription }
+        } catch { report(error) }
     }
 
     func saveJob(_ draft: JobDraft) async -> Bool {
@@ -6098,7 +5637,7 @@ enum VpnConnectionStatus: String {
             let _: Job = try await call(draft.id == nil ? "POST" : "PUT", path, draft.body)
             message = draft.dryRun ? "Đã lưu job ở chế độ Dry Run." : "Đã lưu job chạy thật."
             await refresh(); return true
-        } catch { message = error.localizedDescription; return false }
+        } catch { report(error); return false }
     }
 
     func runJob(_ job: Job) async {
@@ -6113,21 +5652,21 @@ enum VpnConnectionStatus: String {
                 ? "Đã chạy mô phỏng trên Mac. Dry Run không gửi lệnh approve lên Bitbucket; xem kết quả trong Logs."
                 : "Đã đưa lệnh approve thật đến Worker trên Mac này; xem trạng thái trong Logs."
             await refresh()
-        } catch { message = error.localizedDescription }
+        } catch { report(error) }
     }
 
     func toggle(_ job: Job) async {
         do {
             let _: Job = try await call("POST", "/api/jobs/\(job.id)/toggle", ["enabled": !job.enabled])
             await refresh()
-        } catch { message = error.localizedDescription }
+        } catch { report(error) }
     }
 
     func deleteJob(_ job: Job) async {
         do {
             let _: EmptyData = try await call("DELETE", "/api/jobs/\(job.id)")
             await refresh()
-        } catch { message = error.localizedDescription }
+        } catch { report(error) }
     }
 
     func cancelStuckRun(_ run: WorkerRun) async {
@@ -6137,7 +5676,7 @@ enum VpnConnectionStatus: String {
             let _: CancelledExecution = try await call("POST", "/api/worker-executions/\(run.executionId)/cancel-stuck", [:])
             message = "Đã đánh dấu lượt chạy bị treo là thất bại. Hãy kiểm tra PR trên Bitbucket trước khi chạy lại hoặc xóa job."
             await refreshHistory()
-        } catch { message = error.localizedDescription }
+        } catch { report(error) }
     }
 
     private func runProcess(_ executable: URL, _ arguments: [String], environment: [String: String]? = nil) async throws {
@@ -6253,7 +5792,7 @@ enum VpnConnectionStatus: String {
             message = ready
                 ? "Worker đã ghép đôi và chạy nền, tự khởi động sau khi đăng nhập Mac."
                 : "Worker đã được bật nền, đang chờ heartbeat. Bấm Làm mới sau vài giây để kiểm tra."
-        } catch { message = error.localizedDescription }
+        } catch { report(error) }
         busy = false
     }
 
@@ -6273,7 +5812,7 @@ enum VpnConnectionStatus: String {
             try await Task.sleep(nanoseconds: 2_000_000_000)
             await refresh()
             message = "Đã yêu cầu khởi động lại Worker. Lượt đang chạy có thể có kết quả chưa xác định; xem Lịch sử chạy trước khi chạy lại."
-        } catch { message = error.localizedDescription }
+        } catch { report(error) }
         busy = false
     }
 
@@ -6859,30 +6398,28 @@ enum VpnConnectionStatus: String {
         let probe = await probeVpnGateway(host: gateway, port: 443, timeoutSeconds: 1.0)
         let tunnel = getActiveVpnTunnelInfo()
 
-        vpnLastChecked = Date()
-        vpnLatencyMs = probe.reachable ? probe.latencyMs : nil
-        vpnTunnelIp = tunnel.ip
-        vpnTunnelInterface = tunnel.interface
+        vpnLatency.set(probe.reachable ? probe.latencyMs : nil)
+        update(\.vpnTunnelIp, tunnel.ip)
+        update(\.vpnTunnelInterface, tunnel.interface)
 
         if tunnel.hasTunnel, let ip = tunnel.ip, !ip.isEmpty {
-            vpnStatus = .connected
-            vpnReconnectAttempts = 0
-            isUserManualDisconnect = false
-            let msText = probe.reachable ? " (\(String(format: "%.1f", probe.latencyMs)) ms)" : ""
-            vpnStatusMessage = "FortiClient VPN đã kết nối an toàn [\(tunnel.interface ?? "utun"): \(ip)]\(msText)"
+            update(\.vpnStatus, .connected)
+            update(\.vpnReconnectAttempts, 0)
+            update(\.isUserManualDisconnect, false)
+            update(\.vpnStatusMessage, "FortiClient VPN đã kết nối an toàn [\(tunnel.interface ?? "utun"): \(ip)]")
         } else {
             // Tunnel is down
             if isUserManualDisconnect {
-                vpnStatus = .disconnected
-                vpnReconnectAttempts = 0
-                vpnStatusMessage = "Đã ngắt kết nối theo yêu cầu. Bấm nút nguồn để kết nối lại."
+                update(\.vpnStatus, .disconnected)
+                update(\.vpnReconnectAttempts, 0)
+                update(\.vpnStatusMessage, "Đã ngắt kết nối theo yêu cầu. Bấm nút nguồn để kết nối lại.")
             } else if vpnAutoReconnect {
                 logConsole("⚡ [VPN] Phát hiện mất kết nối VPN! Đang tự động kết nối lại...")
                 await executeReconnectFlow(manual: false)
             } else {
-                vpnStatus = .disconnected
-                vpnReconnectAttempts = 0
-                vpnStatusMessage = "VPN ngắt kết nối. Tự động kết nối lại đang TẮT. Bấm nút để kết nối thủ công."
+                update(\.vpnStatus, .disconnected)
+                update(\.vpnReconnectAttempts, 0)
+                update(\.vpnStatusMessage, "VPN ngắt kết nối. Tự động kết nối lại đang TẮT. Bấm nút để kết nối thủ công.")
             }
         }
     }
@@ -6930,7 +6467,7 @@ enum VpnConnectionStatus: String {
                     isUserManualDisconnect = false
                     vpnTunnelIp = ip
                     vpnTunnelInterface = tunnel.interface
-                    vpnLatencyMs = probe.reachable ? probe.latencyMs : nil
+                    vpnLatency.set(probe.reachable ? probe.latencyMs : nil)
                     let msText = probe.reachable ? " (\(String(format: "%.1f", probe.latencyMs)) ms)" : ""
                     vpnStatusMessage = "FortiClient VPN đã kết nối an toàn [\(tunnel.interface ?? "utun"): \(ip)]\(msText)"
                     logConsole("✅ [VPN] Đã kết nối lại thành công tới \(vpnGatewayIp) [\(ip)]!")
@@ -6992,8 +6529,9 @@ enum VpnConnectionStatus: String {
                 p.standardError = pipe
                 do {
                     try p.run()
-                    p.waitUntilExit()
+                    // Read first: a full pipe would block the script and this wait forever.
                     let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    p.waitUntilExit()
                     let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     if !out.isEmpty {
                         Task { @MainActor in
@@ -7008,17 +6546,6 @@ enum VpnConnectionStatus: String {
                 continuation.resume()
             }
         }
-    }
-
-    private func isFortiTunnelProcessRunning() -> Bool {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        p.arguments = ["-f", "fct_tunnel_ctl"]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        try? p.run()
-        p.waitUntilExit()
-        return p.terminationStatus == 0
     }
 
     private func probeVpnGateway(host: String, port: Int32 = 443, timeoutSeconds: TimeInterval = 1.5) async -> (reachable: Bool, latencyMs: Double) {
@@ -7576,10 +7103,12 @@ enum VpnConnectionStatus: String {
 
     func tickQueue() {
         guard queueActive else { return }
-        guard authenticated, !needsReauth, queueConfig == pipelineConfig else {
+        // An expired owner session only pauses the queue; another Bitbucket account must stop it.
+        guard authenticated, !needsReauth else { return }
+        guard queueConfig == pipelineConfig else {
             toggleQueue()
             queueLive = false
-            noteQueue("Phiên đăng nhập đã đổi. Kiểm tra tài khoản trước khi bật lại.")
+            noteQueue("Tài khoản Bitbucket đã đổi. Kiểm tra tài khoản trước khi bật lại.")
             return
         }
         guard !queueBusy, Date() >= queueNext else { return }
@@ -7589,6 +7118,7 @@ enum VpnConnectionStatus: String {
         Task {
             defer { queueBusy = false }
             do { try await scanQueue(epoch: epoch) }
+            catch is CancellationError { return }
             catch {
                 if let delay = (error as? PRReadError)?.retryAfter {
                     queueNext = max(queueNext, Date().addingTimeInterval(delay))
@@ -7747,10 +7277,10 @@ enum VpnConnectionStatus: String {
             return
         }
         var registered: [PRKey] = []
-        do { registered = try prRegistry.keys(account: identity); prRegistryError = "" }
+        do { registered = try prRegistry.keys(account: identity); update(\.prRegistryError, "") }
         catch { prRegistryError = "Không đọc được danh sách PR đã lưu."; return }
         let allowed = Set(registered)
-        unsuccessfulPRs.removeAll { !allowed.contains($0.key) }
+        if unsuccessfulPRs.contains(where: { !allowed.contains($0.key) }) { unsuccessfulPRs.removeAll { !allowed.contains($0.key) } }
         for key in registered where !unsuccessfulPRs.contains(where: { $0.key == key }) {
             prDiscoveryUntil[key] = Date().addingTimeInterval(90)
             unsuccessfulPRs.append(UnsuccessfulPullRequest(id: key.number, title: "PR #\(key.number) • đang tải registry", description: nil, repository: key.repository, sourceBranch: "unknown", targetBranch: "unknown", commitHash: nil, authorName: "", authorAvatar: nil, htmlUrl: "https://bitbucket.org/\(key.repository)/pull-requests/\(key.number)", createdDate: "", updatedDate: "", builds: [], summaryState: "UNKNOWN", statusReason: "App-created registry; đang tải thông tin"))
@@ -7897,7 +7427,7 @@ enum VpnConnectionStatus: String {
 
 }
 
-private func getActiveVpnTunnelInfo() -> (hasTunnel: Bool, ip: String?, interface: String?) {
+func getActiveVpnTunnelInfo() -> (hasTunnel: Bool, ip: String?, interface: String?) {
     var ifaddr: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return (false, nil, nil) }
     defer { freeifaddrs(ifaddr) }
@@ -7927,7 +7457,7 @@ private func getActiveVpnTunnelInfo() -> (hasTunnel: Bool, ip: String?, interfac
     return (false, nil, nil)
 }
 
-private extension URL {
+extension URL {
     var originString: String {
         let hostname = host ?? ""
         var result = "\(scheme ?? "")://\(hostname.contains(":") ? "[\(hostname)]" : hostname)"
@@ -7936,19 +7466,15 @@ private extension URL {
     }
 }
 
-private enum AppPalette {
-    static let navy = Color(red: 0.055, green: 0.105, blue: 0.205)
-    static let blue = Color(red: 0.20, green: 0.45, blue: 0.91)
-    static let mint = Color(red: 0.18, green: 0.68, blue: 0.53) // Added/New - Sourcetree Green
-    static let amber = Color(red: 0.96, green: 0.62, blue: 0.12) // Modified - Sourcetree Amber/Yellow
-    static let red = Color(red: 0.92, green: 0.26, blue: 0.26) // Deleted/Conflicted - Sourcetree Red
-    static let purple = Color(red: 0.58, green: 0.36, blue: 0.92) // Untracked - Sourcetree Purple/Blue
-    static let teal = Color(red: 0.12, green: 0.70, blue: 0.78) // Renamed - Sourcetree Cyan/Teal
-    static let surface = Color(nsColor: .controlBackgroundColor)
-    static let canvas = Color(nsColor: .windowBackgroundColor)
+@MainActor final class VpnLatency: ObservableObject {
+    @Published private(set) var milliseconds: Int?
+    func set(_ value: Double?) {
+        let rounded = value.map { Int($0.rounded()) }
+        if rounded != milliseconds { milliseconds = rounded }
+    }
 }
 
-private struct AppLogo: View {
+struct AppLogo: View {
     let size: CGFloat
     var body: some View {
         Group {
@@ -7966,146 +7492,7 @@ private struct AppLogo: View {
     }
 }
 
-private struct WorkflowArtwork: View {
-    var body: some View {
-        Group {
-            if let url = Bundle.main.url(forResource: "pr-workflow", withExtension: "png"),
-               let picture = NSImage(contentsOf: url) {
-                Image(nsImage: picture).resizable().aspectRatio(contentMode: .fit)
-                    .accessibilityLabel("Minh họa quy trình pull request được kiểm tra và phê duyệt")
-            } else {
-                RoundedRectangle(cornerRadius: 24).fill(AppPalette.navy)
-                    .overlay(Text("Pull request → Review → Approve").foregroundStyle(.white))
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 24))
-    }
-}
-
-private struct VpnRadarWaveView: View {
-    let status: VpnConnectionStatus
-    let latencyMs: Double?
-    let gatewayIp: String
-    let isAutoReconnect: Bool
-    let onAction: () -> Void
-
-    @State private var waveAnimation = false
-
-    private var statusColor: Color {
-        switch status {
-        case .connected: return AppPalette.mint
-        case .reconnecting: return Color.orange
-        case .disconnected: return Color(red: 0.95, green: 0.35, blue: 0.35)
-        case .checking: return AppPalette.blue
-        }
-    }
-
-    private var statusText: String {
-        switch status {
-        case .connected: return "Connected"
-        case .reconnecting: return "Reconnecting..."
-        case .disconnected: return "Disconnected"
-        case .checking: return "Checking..."
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 12) {
-            ZStack {
-                // Layer 1: Emitting Concentric Ripple Waves (ExpressVPN style)
-                if status == .connected || status == .reconnecting {
-                    ForEach(0..<3) { i in
-                        Circle()
-                            .stroke(
-                                statusColor.opacity(waveAnimation ? 0.0 : 0.65),
-                                lineWidth: waveAnimation ? 1.0 : 2.5
-                            )
-                            .scaleEffect(waveAnimation ? 1.85 : 1.0)
-                            .frame(width: 96, height: 96)
-                            .animation(
-                                Animation.easeOut(duration: status == .reconnecting ? 1.3 : 2.2)
-                                    .repeatForever(autoreverses: false)
-                                    .delay(Double(i) * (status == .reconnecting ? 0.4 : 0.7)),
-                                value: waveAnimation
-                            )
-                    }
-                } else {
-                    Circle()
-                        .stroke(
-                            statusColor.opacity(0.28),
-                            style: StrokeStyle(lineWidth: 1.5, dash: [4, 4])
-                        )
-                        .frame(width: 130, height: 130)
-                }
-
-                // Layer 2: Outer Status Ring with Glow
-                Circle()
-                    .stroke(statusColor.opacity(0.25), lineWidth: 8)
-                    .frame(width: 104, height: 104)
-
-                Circle()
-                    .stroke(statusColor, lineWidth: 3.5)
-                    .frame(width: 96, height: 96)
-                    .shadow(color: statusColor.opacity(0.65), radius: 8)
-
-                // Layer 3: Central Circular Button
-                Button(action: onAction) {
-                    ZStack {
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [
-                                        statusColor.opacity(0.95),
-                                        statusColor.opacity(0.75),
-                                        AppPalette.navy
-                                    ],
-                                    center: .center,
-                                    startRadius: 4,
-                                    endRadius: 44
-                                )
-                            )
-                            .frame(width: 86, height: 86)
-                            .shadow(color: statusColor.opacity(0.5), radius: 6, y: 3)
-
-                        VStack(spacing: 2) {
-                            Image(systemName: status == .connected ? "power" :
-                                              status == .reconnecting ? "arrow.triangle.2.circlepath" : "power")
-                                .font(.system(size: 26, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .help(status == .connected ? "VPN đang kết nối. Bấm để ngắt kết nối ngay." : status == .reconnecting ? "Đang kết nối lại. Bấm để hủy." : "Bấm để kết nối lại.")
-            }
-            .frame(width: 180, height: 140)
-
-            // Status Typography below the button
-            VStack(spacing: 3) {
-                Text(statusText)
-                    .font(.headline.bold())
-                    .foregroundStyle(.white)
-
-                HStack(spacing: 6) {
-                    Text(gatewayIp)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(Color.white.opacity(0.7))
-
-                    if let ms = latencyMs {
-                        Text("• \(String(format: "%.0f", ms))ms")
-                            .font(.caption2.bold())
-                            .foregroundStyle(AppPalette.mint)
-                    }
-                }
-            }
-        }
-        .onAppear {
-            waveAnimation = true
-        }
-    }
-}
-
-private struct GenerativeAgentsBoardView: NSViewRepresentable {
+struct GenerativeAgentsBoardView: NSViewRepresentable {
     let workersJson: String
     let runsJson: String
 
@@ -8113,16 +7500,48 @@ private struct GenerativeAgentsBoardView: NSViewRepresentable {
         Coordinator(self)
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
         var parent: GenerativeAgentsBoardView
         var isLoaded = false
+        private weak var webView: WKWebView?
+        private var sent = ""
+
         init(_ parent: GenerativeAgentsBoardView) {
             self.parent = parent
         }
+
+        /// Stops the walking while the window is covered, minimised or on another Space.
+        func watch(_ webView: WKWebView) {
+            self.webView = webView
+            NotificationCenter.default.addObserver(self, selector: #selector(windowVisibilityChanged(_:)),
+                                                   name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        }
+
+        @objc private func windowVisibilityChanged(_ note: Notification) {
+            guard let window = webView?.window, note.object as? NSWindow === window else { return }
+            sendVisibility()
+        }
+
+        private func sendVisibility() {
+            guard isLoaded, let webView, let window = webView.window else { return }
+            webView.evaluateJavaScript("window.setBoardPaused && window.setBoardPaused(\(!window.occlusionState.contains(.visible)))",
+                                       completionHandler: nil)
+        }
+
+        /// The page is redrawn far more often than Workers or runs change; the board only hears about changes.
+        func send() {
+            guard isLoaded, let webView else { return }
+            let payload = "\(parent.workersJson), \(parent.runsJson)"
+            guard payload != sent else { return }
+            sent = payload
+            webView.evaluateJavaScript("if(window.updateWorkers){ window.updateWorkers(\(payload)); }", completionHandler: nil)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoaded = true
-            let script = "if(window.updateWorkers){ window.updateWorkers(\(parent.workersJson), \(parent.runsJson)); }"
-            webView.evaluateJavaScript(script, completionHandler: nil)
+            sent = ""
+            send()
+            sendVisibility()
         }
     }
 
@@ -8130,25 +7549,24 @@ private struct GenerativeAgentsBoardView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        context.coordinator.watch(webView)
         if let url = Bundle.main.url(forResource: "generative_board", withExtension: "html") {
             webView.loadFileURL(url, allowingReadAccessTo: Bundle.main.resourceURL ?? url)
         } else {
-            let fallback = "<html><body style='background:#080e1a;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;'><h3>Generative Agents Town Board</h3></body></html>"
+            let fallback = "<html><body style='background:#14264f;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;'>Bản cài này thiếu file Town Board.</body></html>"
             webView.loadHTMLString(fallback, baseURL: nil)
         }
         return webView
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
-        if context.coordinator.isLoaded {
-            let script = "if(window.updateWorkers){ window.updateWorkers(\(workersJson), \(runsJson)); }"
-            nsView.evaluateJavaScript(script, completionHandler: nil)
-        }
+        context.coordinator.parent = self
+        context.coordinator.send()
     }
 }
 
 /// Drives the sign-in page and only reports a session after Bitbucket has confirmed who is signed in.
-@MainActor private final class BitbucketLoginModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+@MainActor final class BitbucketLoginModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     @Published private(set) var status = "Hãy đăng nhập Bitbucket trong khung bên dưới."
     @Published private(set) var problem = ""
     @Published private(set) var checking = false
@@ -8169,7 +7587,8 @@ private struct GenerativeAgentsBoardView: NSViewRepresentable {
     init(network: URLSession) {
         self.network = network
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        // Always start signed out: a sign-in left over from one account would be saved into another by itself.
+        configuration.websiteDataStore = .nonPersistent()
         configuration.applicationNameForUserAgent = "Version/18.5 Safari/605.1.15"
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         webView = WKWebView(frame: .zero, configuration: configuration)
@@ -8328,13 +7747,13 @@ private struct GenerativeAgentsBoardView: NSViewRepresentable {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
 }
 
-private struct BitbucketLoginWebView: NSViewRepresentable {
+struct BitbucketLoginWebView: NSViewRepresentable {
     let container: NSView
     func makeNSView(context: Context) -> NSView { container }
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-private struct BitbucketLoginSheet: View {
+struct BitbucketLoginSheet: View {
     /// Empty when the caller stores the session itself (account form).
     let destinations: [(SessionDestination, String)]
     let pasteFirst: Bool
@@ -8375,11 +7794,11 @@ private struct BitbucketLoginSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Đăng nhập Bitbucket").font(.headline.bold())
+                    Text("Đăng nhập Bitbucket").font(GPType.inspector).accessibilityAddTraits(.isHeader)
                     Label(login.status, systemImage: login.ready == nil ? "person.crop.circle.badge.questionmark" : "checkmark.seal.fill")
-                        .font(.caption).foregroundStyle(login.ready == nil ? Color.secondary : AppPalette.mint)
+                        .font(GPType.body).foregroundStyle(login.ready == nil ? AppPalette.inkMuted : AppPalette.mint)
                     if !problem.isEmpty {
-                        Text(problem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        Text(problem).font(GPType.body).foregroundStyle(AppPalette.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                 }
                 Spacer()
@@ -8390,14 +7809,14 @@ private struct BitbucketLoginSheet: View {
                 Button("Kiểm tra lại") { Task { await login.check(force: true) } }
                     .disabled(login.checking || login.ready != nil)
                 Button("Đổi người dùng") { saveProblem = ""; Task { await login.startOver() } }
-                    .help("Xóa phiên Bitbucket lưu trong app này rồi đăng nhập lại từ đầu")
+                    .help("Bỏ phiên đang mở rồi đăng nhập lại từ đầu")
             }
             .disabled(saving)
             .padding(.horizontal, 20).padding(.vertical, 12)
             .background(AppPalette.surface)
-            Divider()
+            Hairline()
             BitbucketLoginWebView(container: login.container)
-            Divider()
+            Hairline()
             HStack(spacing: 12) {
                 if !destinations.isEmpty {
                     Picker("Lưu vào", selection: $destination) {
@@ -8409,15 +7828,16 @@ private struct BitbucketLoginSheet: View {
                 if saving { ProgressView().controlSize(.small) }
                 Button("Đóng") { dismiss() }.disabled(saving)
                 if savedTo == destination {
-                    Label("Đã tự lưu Cookie & CSRF", systemImage: "checkmark.circle.fill").foregroundStyle(AppPalette.mint)
+                    Label("Đã tự lưu Cookie & CSRF", systemImage: "checkmark.circle.fill").font(GPType.control).foregroundStyle(AppPalette.mint)
                 }
                 Button(saveProblem.isEmpty ? "Lưu phiên này" : "Lưu lại") { save() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primaryAction)
                 .disabled(login.ready == nil || saving || savedTo == destination)
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
             .background(AppPalette.surface)
         }
+        .buttonStyle(.quiet).foregroundStyle(AppPalette.ink)
         .frame(width: 900, height: 680)
         .interactiveDismissDisabled(saving)
         .onChange(of: login.ready?.session) { _, session in
@@ -8431,3025 +7851,9 @@ private struct BitbucketLoginSheet: View {
     }
 }
 
-private func formatDisplayDate(_ value: String) -> String {
+func formatDisplayDate(_ value: String) -> String {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     guard let date = formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value) else { return value }
-    return date.formatted(date: .abbreviated, time: .standard)
-}
-
-private struct UnsuccessfulPRsView: View {
-    @ObservedObject var model: AppModel
-    @State private var search = ""
-    @State private var statusFilter = "Tất cả"
-    @State private var selectedRepo = "Tất cả"
-    @State private var selectedPRKey: PRKey? = nil
-
-    private var availableRepos: [String] {
-        let set = Set(model.unsuccessfulPRs.map { $0.repository })
-        return ["Tất cả"] + Array(set).sorted()
-    }
-
-    private var filteredPRs: [UnsuccessfulPullRequest] {
-        model.unsuccessfulPRs.filter { pr in
-            if selectedRepo != "Tất cả" && pr.repository != selectedRepo { return false }
-            if statusFilter == "Build Fail" && !pr.isFailed { return false }
-            if statusFilter == "Build Pause" && !pr.isPaused { return false }
-            if statusFilter == "Đang build" && !pr.isInProgress { return false }
-            if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let q = search.lowercased()
-                let titleMatch = pr.title.lowercased().contains(q)
-                let repoMatch = pr.repository.lowercased().contains(q)
-                let authorMatch = pr.authorName.lowercased().contains(q)
-                let branchMatch = pr.sourceBranch.lowercased().contains(q) || pr.targetBranch.lowercased().contains(q)
-                let idMatch = "\(pr.id)".contains(q)
-                return titleMatch || repoMatch || authorMatch || branchMatch || idMatch
-            }
-            return true
-        }
-    }
-
-    private var currentPR: UnsuccessfulPullRequest? {
-        if let key = selectedPRKey, let pr = filteredPRs.first(where: { $0.key == key }) { return pr }
-        return filteredPRs.first
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            headerBar
-            if !model.prsError.isEmpty { Text(model.prsError).font(.caption).foregroundStyle(.orange) }
-            if !model.prRegistryError.isEmpty { Text(model.prRegistryError).font(.caption).foregroundStyle(.orange) }
-            kpiBar
-            filterToolbar
-            masterDetailView
-        }
-        .padding(20)
-        .onAppear {
-            model.prDetailsVisible = true
-            synchronizeSelection()
-            if model.unsuccessfulPRs.isEmpty && !model.prsLoading {
-                Task { await model.fetchUnsuccessfulPRs() }
-            }
-        }
-        .onDisappear { model.prDetailsVisible = false }
-        .onChange(of: selectedRepo) { synchronizeSelection() }
-        .onChange(of: statusFilter) { synchronizeSelection() }
-        .onChange(of: search) { synchronizeSelection() }
-        .onChange(of: model.unsuccessfulPRs.map(\.key)) { synchronizeSelection() }
-    }
-
-    private func synchronizeSelection() {
-        if let pr = currentPR {
-            model.selectedPRId = pr.id; model.selectedPRRepo = pr.repository
-            model.pollPRs()
-        }
-    }
-
-    private var headerBar: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("Theo Dõi PR & Pipeline").font(.largeTitle.bold())
-                    if !model.unsuccessfulPRs.isEmpty {
-                        Text("\(model.unsuccessfulPRs.count)")
-                            .font(.headline.bold())
-                            .padding(.horizontal, 10).padding(.vertical, 3)
-                            .background(Color.red.opacity(0.18), in: Capsule())
-                            .foregroundStyle(.red)
-                    }
-                }
-                Text("Chỉ theo dõi PR bạn tạo từ Git Manager bằng tài khoản hiện tại. Danh sách được lưu khi đóng app; tự cập nhật khi mở lại. PR mới được kiểm tra nhanh trong 90 giây đầu; sau đó PR đang chọn cập nhật mỗi 30 giây, nền chậm hơn theo số PR.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if model.prsLoading {
-                ProgressView().controlSize(.small)
-                Text("Đang tải...").font(.caption).foregroundStyle(.secondary)
-            }
-            Button {
-                Task { await model.fetchUnsuccessfulPRs() }
-            } label: {
-                Label("Làm mới", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
-            .disabled(model.prsLoading)
-        }
-    }
-
-    private var kpiBar: some View {
-        HStack(spacing: 12) {
-            kpiCard("PR đã tạo từ app", model.unsuccessfulPRs.count, "exclamationmark.triangle.fill", Color.orange)
-            kpiCard("Build bị Fail", model.unsuccessfulPRs.filter { $0.isFailed }.count, "xmark.circle.fill", Color.red)
-            kpiCard("Build bị Pause / Chờ", model.unsuccessfulPRs.filter { $0.isPaused }.count, "pause.circle.fill", Color.orange)
-            kpiCard("Đang build / Pending", model.unsuccessfulPRs.filter { $0.isInProgress }.count, "arrow.triangle.2.circlepath", Color.blue)
-        }
-    }
-
-    private func kpiCard(_ title: String, _ count: Int, _ icon: String, _ color: Color) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(color.opacity(0.15)).frame(width: 36, height: 36)
-                Image(systemName: icon).font(.system(size: 16, weight: .bold)).foregroundStyle(color)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(count)").font(.title3.bold()).monospacedDigit()
-                Text(title).font(.caption2).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity)
-        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.06), lineWidth: 1))
-    }
-
-    private var filterToolbar: some View {
-        HStack(spacing: 12) {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Tìm PR theo tên, nhánh, tác giả, id...", text: $search)
-                    .textFieldStyle(.plain)
-                if !search.isEmpty {
-                    Button { search = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12), lineWidth: 1))
-            .frame(maxWidth: 380)
-
-            Picker("Trạng thái", selection: $statusFilter) {
-                Text("Tất cả").tag("Tất cả")
-                Text("🔴 Build Fail").tag("Build Fail")
-                Text("🟡 Build Pause").tag("Build Pause")
-                Text("🔵 Đang build").tag("Đang build")
-            }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 340)
-
-            Spacer()
-
-            if availableRepos.count > 2 {
-                Picker("Repo:", selection: $selectedRepo) {
-                    ForEach(availableRepos, id: \.self) { r in Text(r).tag(r) }
-                }
-                .frame(maxWidth: 220)
-            }
-        }
-    }
-
-    private var masterDetailView: some View {
-        HStack(spacing: 14) {
-            // Left Column: PR List
-            VStack(spacing: 0) {
-                if filteredPRs.isEmpty {
-                    VStack(spacing: 12) {
-                        Spacer()
-                        Image(systemName: model.prsLoading ? "arrow.triangle.2.circlepath" : "doc.text.magnifyingglass")
-                            .font(.system(size: 38))
-                            .foregroundStyle(model.prsLoading ? AppPalette.blue : AppPalette.mint)
-                        Text(model.prsLoading ? "Đang tải PR đã lưu…" : "Chưa có PR đã lưu cho tài khoản này")
-                            .font(.headline)
-                        Text(model.prsLoading ? "Vui lòng đợi giây lát" : "PR sẽ xuất hiện sau khi bạn nhấn Tạo PR trong Git Manager. PR cũ chưa được lưu sẽ không tự thêm vào danh sách.")
-                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding()
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 8) {
-                            ForEach(filteredPRs, id: \.key) { pr in
-                                prCard(pr)
-                            }
-                        }
-                        .padding(8)
-                    }
-                }
-            }
-            .frame(minWidth: 360, maxWidth: 440)
-            .background(AppPalette.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08), lineWidth: 1))
-
-            // Right Column: PR Details & Build Inspector
-            VStack(spacing: 0) {
-                if let pr = currentPR {
-                    prDetailInspector(pr)
-                } else {
-                    VStack(spacing: 14) {
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 40))
-                            .foregroundStyle(.secondary)
-                        Text("Chọn một Pull Request").font(.title3.bold())
-                        Text("Nhấn vào một PR ở cột bên trái để xem chi tiết build nào bị pause hoặc fail.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 320)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AppPalette.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08), lineWidth: 1))
-        }
-        .frame(maxHeight: .infinity)
-    }
-
-    private func prCard(_ pr: UnsuccessfulPullRequest) -> some View {
-        let isSelected = currentPR?.key == pr.key
-
-        return Button {
-            selectedPRKey = pr.key
-            synchronizeSelection()
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text("#\(pr.id)")
-                        .font(.caption.monospaced().bold())
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                    Text(pr.repository)
-                        .font(.caption.bold())
-                        .foregroundStyle(AppPalette.blue)
-                        .lineLimit(1)
-                    Spacer()
-                    if !pr.updatedDate.isEmpty {
-                        Text(formatDisplayDate(pr.updatedDate))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Text(pr.title)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(pr.sourceBranch)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 8))
-                        .foregroundStyle(.secondary)
-                    Text(pr.targetBranch)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 6) {
-                    Image(systemName: "person.circle")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(pr.authorName)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-
-                    Spacer()
-
-                    if pr.summaryState == "SUCCESS" {
-                        Label("Build đạt", systemImage: "checkmark.circle.fill").font(.caption.bold()).foregroundStyle(AppPalette.mint)
-                    } else if pr.summaryState == "STOPPED" {
-                        Label("Đã dừng", systemImage: "stop.circle").font(.caption.bold()).foregroundStyle(.secondary)
-                    }
-                    if pr.failedCount > 0 {
-                        HStack(spacing: 3) {
-                            Circle().fill(.red).frame(width: 6, height: 6)
-                            Text("\(pr.failedCount) fail").font(.caption2.bold()).foregroundStyle(.red)
-                        }
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.red.opacity(0.12), in: Capsule())
-                    }
-                    if pr.pausedCount > 0 {
-                        HStack(spacing: 3) {
-                            Circle().fill(.orange).frame(width: 6, height: 6)
-                            Text("\(pr.pausedCount) pause").font(.caption2.bold()).foregroundStyle(.orange)
-                        }
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.12), in: Capsule())
-                    }
-                    if pr.inProgressCount > 0 && pr.failedCount == 0 && pr.pausedCount == 0 {
-                        HStack(spacing: 3) {
-                            ProgressView().controlSize(.mini)
-                            Text("running").font(.caption2.bold()).foregroundStyle(.blue)
-                        }
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.blue.opacity(0.12), in: Capsule())
-                    }
-                }
-            }
-            .padding(12)
-            .background(isSelected ? AppPalette.blue.opacity(0.12) : AppPalette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(isSelected ? AppPalette.blue : Color.primary.opacity(0.06), lineWidth: isSelected ? 1.5 : 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func prDetailInspector(_ pr: UnsuccessfulPullRequest) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(model.isAppCreated(pr) ? "Đã đăng ký: app-created PR (account hiện tại)" : "Chỉ theo dõi: không có registry app-created cho account hiện tại")
-                    Text("Stopped: tự Rerun stopped steps một lần khi các job đang chạy đã xong (cần Cookie). Pause chờ duyệt thủ công không tự Resume.")
-                    Text(pr.summaryState + " • " + pr.statusReason)
-                    if let info = model.prPollInfo[pr.key] {
-                        if info.loading { Text("Đang cập nhật…") }
-                        if let date = info.updated { Text("Cập nhật: " + date.formatted(date: .omitted, time: .standard) + (Date().timeIntervalSince(date) > max(90, Double(model.unsuccessfulPRs.count) * 60 + 30) ? " • Dữ liệu cũ" : "")) }
-                        if !info.error.isEmpty { Text("Lỗi / dữ liệu cũ: " + info.error).foregroundStyle(.orange) }
-                    } else { Text("Chưa có kết quả kiểm tra") }
-                }.font(.caption).textSelection(.enabled)
-                // PR Overview Banner
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                Text("#\(pr.id)")
-                                    .font(.title2.monospaced().bold())
-                                    .padding(.horizontal, 8).padding(.vertical, 2)
-                                    .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
-                                Text(pr.repository)
-                                    .font(.headline)
-                                    .foregroundStyle(AppPalette.blue)
-                            }
-                            Text(pr.title)
-                                .font(.title3.bold())
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        Spacer()
-
-                        HStack(spacing: 8) {
-                            if let url = URL(string: pr.htmlUrl) {
-                                Button {
-                                    NSWorkspace.shared.open(url)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "safari")
-                                        Text("Mở PR Bitbucket")
-                                    }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(AppPalette.blue)
-                            }
-
-                            Button {
-                                Task { await model.refreshBuildsForPR(pr) }
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                            .buttonStyle(.bordered)
-                            .help("Kiểm tra lại trạng thái build của PR này")
-                            .accessibilityLabel("Làm mới trạng thái PR")
-                        }
-                    }
-
-                    Divider()
-
-                    // Metadata grid
-                    HStack(spacing: 24) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Tác giả:").font(.caption2).foregroundStyle(.secondary)
-                            HStack(spacing: 4) {
-                                Image(systemName: "person.circle.fill").foregroundStyle(AppPalette.blue)
-                                Text(pr.authorName).font(.subheadline.bold())
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Nhánh nguồn → đích:").font(.caption2).foregroundStyle(.secondary)
-                            HStack(spacing: 4) {
-                                Text(pr.sourceBranch).font(.subheadline.monospaced().bold())
-                                Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.secondary)
-                                Text(pr.targetBranch).font(.subheadline.monospaced().bold())
-                            }
-                        }
-
-                        if let commit = pr.commitHash, !commit.isEmpty {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Commit CI:").font(.caption2).foregroundStyle(.secondary)
-                                Text(String(commit.prefix(10))).font(.subheadline.monospaced().bold())
-                            }
-                        }
-
-                        Spacer()
-
-                        if !pr.updatedDate.isEmpty {
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text("Cập nhật:").font(.caption2).foregroundStyle(.secondary)
-                                Text(formatDisplayDate(pr.updatedDate)).font(.subheadline)
-                            }
-                        }
-                    }
-                }
-                .padding(16)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08), lineWidth: 1))
-
-                // Build Checks Section
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Image(systemName: "gearshape.2.fill")
-                            .foregroundStyle(AppPalette.blue)
-                        Text("CHI TIẾT TỪNG BUILD & PIPELINE CHECKS")
-                            .font(.headline.bold())
-                        Spacer()
-                        Text("\(pr.builds.count) checks")
-                            .font(.caption.bold())
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Color.secondary.opacity(0.12), in: Capsule())
-                    }
-
-                    if pr.builds.isEmpty {
-                        VStack(spacing: 10) {
-                            Image(systemName: "exclamationmark.triangle")
-                                .font(.system(size: 28))
-                                .foregroundStyle(.orange)
-                            Text("Chưa có danh sách build riêng lẻ được ghi nhận").font(.headline)
-                            Text("Có thể commit chưa kích hoạt CI Pipelines trên Bitbucket, hoặc cần nạp credentials của tài khoản có quyền đọc build status.")
-                                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            if !pr.statusReason.isEmpty {
-                                Text("Trạng thái: \(pr.statusReason)")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.red)
-                                    .padding(8)
-                                    .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(24)
-                        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10))
-                    } else {
-                        VStack(spacing: 10) {
-                            ForEach(pr.builds) { item in
-                                buildCard(item)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(18)
-        }
-    }
-
-    private func buildCard(_ item: PRBuildStatusItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: item.isFailed ? "xmark.circle.fill" : (item.isPaused ? "pause.circle.fill" : (item.isInProgress ? "arrow.triangle.2.circlepath" : (item.isSuccess ? "checkmark.circle.fill" : "questionmark.circle"))))
-                    .font(.system(size: 22))
-                    .foregroundStyle(item.isFailed ? Color.red : (item.isPaused ? Color.orange : (item.isInProgress ? Color.blue : (item.isSuccess ? AppPalette.mint : Color.secondary))))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text(item.name.isEmpty ? item.key : item.name)
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-
-                        statusBadge(item)
-                    }
-                    Text("Check Key: \(item.key)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                if let u = item.url, let url = URL(string: u) {
-                    Button {
-                        NSWorkspace.shared.open(url)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("Mở Build")
-                            Image(systemName: "arrow.up.right.square")
-                        }
-                        .font(.caption.bold())
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-
-            if let desc = item.description, !desc.isEmpty {
-                Text(desc)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 2)
-            }
-
-            if item.isPaused {
-                HStack(spacing: 6) {
-                    Image(systemName: "pause.fill")
-                        .foregroundStyle(.orange)
-                    Text("Pipeline đang tạm dừng. Nếu deployment chờ job khác, có thể cần Resume sau khi job đó kết thúc.")
-                        .font(.caption.bold())
-                        .foregroundStyle(.orange)
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-            } else if item.isFailed {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                    Text("Build bị thất bại (Failed). Hãy kiểm tra log chi tiết bằng cách bấm 'Mở Build'.")
-                        .font(.caption.bold())
-                        .foregroundStyle(.red)
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-            }
-
-            if let time = item.updated_on ?? item.created_on, !time.isEmpty {
-                HStack {
-                    Spacer()
-                    Text("Cập nhật: \(formatDisplayDate(time))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(14)
-        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(item.isFailed ? Color.red.opacity(0.4) : (item.isPaused ? Color.orange.opacity(0.4) : Color.primary.opacity(0.08)), lineWidth: 1)
-        )
-    }
-
-    private func statusBadge(_ item: PRBuildStatusItem) -> some View {
-        Group {
-            if item.isFailed {
-                Text("BỊ FAIL")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(Color.red.opacity(0.18), in: Capsule())
-                    .foregroundStyle(.red)
-            } else if item.isPaused {
-                Text("BỊ PAUSE / TẠM DỪNG")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(Color.orange.opacity(0.18), in: Capsule())
-                    .foregroundStyle(.orange)
-            } else if item.isInProgress {
-                Text("ĐANG CHẠY")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(Color.blue.opacity(0.18), in: Capsule())
-                    .foregroundStyle(.blue)
-            } else if item.isSuccess {
-                Text("THÀNH CÔNG")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(AppPalette.mint.opacity(0.18), in: Capsule())
-                    .foregroundStyle(AppPalette.mint)
-            } else {
-                Text(item.kind == .stopped ? "ĐÃ DỪNG" : "KHÔNG XÁC ĐỊNH").font(.caption2.bold()).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-private struct DeploymentQueueView: View {
-    @ObservedObject var model: AppModel
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Hàng đợi deployment").font(.title2.bold())
-                Spacer()
-                if model.queueBusy { ProgressView().controlSize(.small) }
-                Text(model.queueActive ? "Đang quét · 30 giây" : "Đã dừng").foregroundStyle(.secondary)
-            }
-            Text("PR mở được giao cho reviewer bên dưới · Cookie + CSRF. Các PR vào dev, qc, uat cùng nhánh nguồn và commit dùng chung một lượt.")
-                .foregroundStyle(.secondary)
-            HStack {
-                TextField("Workspace", text: $model.queueWorkspace).disabled(model.queueActive || model.queueBusy)
-                Text("Reviewer UUID")
-                TextField("Reviewer UUID", text: $model.queueReviewer).disabled(model.queueActive || model.queueBusy)
-                Toggle("Tự chạy tiếp", isOn: $model.queueLive).toggleStyle(.switch).disabled(model.queueActive || model.queueBusy)
-                Button(model.queueActive ? "Dừng" : (model.queueLive ? "Bật tự động" : "Xem thử")) { model.toggleQueue() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!model.queueActive && (model.queueBusy || model.queueWorkspace.range(of: #"^[a-zA-Z0-9_-]+$"#, options: .regularExpression) == nil || UUID(uuidString: model.queueReviewer) == nil))
-            }
-            Text(model.queueLive ? "Tối đa một bước mỗi 30 giây. Giữ ứng dụng mở để tiếp tục quét." : "Chế độ xem thử chỉ đọc dữ liệu Bitbucket.")
-                .font(.callout).foregroundStyle(.secondary)
-            GroupBox("Đang chờ (\(model.queueItems.count))") {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if model.queueItems.isEmpty { Text("Chưa có nhánh chờ").foregroundStyle(.secondary) }
-                        ForEach(model.queueItems, id: \.self) { item in Text(item) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                }.frame(maxHeight: 135)
-            }
-            HStack {
-                Text("Nhật ký phiên này").font(.headline)
-                Spacer()
-                Button("Xóa log") { model.queueLog = [] }.disabled(model.queueLog.isEmpty)
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(model.queueLog.enumerated()), id: \.offset) { row in
-                        Text(row.element).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                        Divider()
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }.padding(24)
-    }
-}
-
-private struct AppView: View {
-    @StateObject private var model = AppModel()
-    @StateObject private var gitModel = GitManagerModel()
-    @State private var draftAccount = AccountDraft()
-    @State private var draftJob = JobDraft()
-    @State private var showingAccount = false
-    @State private var showingJob = false
-    @State private var accountError = ""
-    @State private var jobError = ""
-    @State private var accountSubmitting = false
-    @State private var jobSubmitting = false
-    @State private var ownerPassword = ""
-    @State private var accountToDelete: Account?
-    @State private var jobToDelete: Job?
-    @State private var runToCancel: WorkerRun?
-    @State private var selectedTab = 0
-    @State private var selectedRunId: String?
-    @State private var runFilter = "Tất cả"
-    @State private var confirmUpdate = false
-    @State private var showingPipelineConfig = false
-    @State private var draftPipelineConfig = PipelineConfig()
-    @State private var draftTeamsConfig = TeamsNotificationConfig()
-    @State private var jiraTestIssue = ""
-    @State private var serverActionToConfirm: ServerActionConfirmation?
-    @State private var selectedEnvScopes: [String: String] = ["dev": "All", "qc": "All", "uat": "All", "demo": "All"]
-    @State private var selectedEnvRestartService: [String: String] = ["dev": "core-fe", "qc": "core-fe", "uat": "core-fe", "demo": "core-fe"]
-    @State private var loginRequest: BitbucketLoginRequest?
-    @State private var showingAccountLogin = false
-    @State private var accountSessionName = ""
-    @State private var missingCredentialAlert = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if model.authenticated { content } else { login }
-        }
-        .frame(minWidth: 1100, minHeight: 700)
-        .tint(AppPalette.blue)
-        .sheet(isPresented: $showingAccount) { accountForm }
-        .sheet(isPresented: $showingJob) { jobForm }
-        .sheet(isPresented: Binding(
-            get: { model.availableUpdate != nil && !showingAccount && !showingJob },
-            set: { if !$0 { model.availableUpdate = nil } }
-        )) {
-            updateModalSheet
-        }
-        .sheet(isPresented: $showingPipelineConfig) { pipelineConfigSheet }
-        .confirmationDialog("Xóa Bitbucket account?", isPresented: Binding(
-            get: { accountToDelete != nil }, set: { if !$0 { accountToDelete = nil } })) {
-            Button("Xóa account", role: .destructive) {
-                if let accountToDelete { Task { await model.deleteAccount(accountToDelete.id) } }
-                accountToDelete = nil
-            }
-        } message: { Text("Không thể khôi phục token đã xóa. Account đang được job sử dụng sẽ không bị xóa.") }
-        .confirmationDialog("Xóa job?", isPresented: Binding(
-            get: { jobToDelete != nil }, set: { if !$0 { jobToDelete = nil } })) {
-            Button("Xóa job", role: .destructive) {
-                if let jobToDelete { Task { await model.deleteJob(jobToDelete) } }
-                jobToDelete = nil
-            }
-        } message: { Text("Nếu job còn lượt đang chạy, hãy Restart Worker rồi hủy lượt treo trong Lịch sử chạy trước. Xóa job không thể hoàn tác.") }
-        .confirmationDialog("Hủy lượt chạy bị treo?", isPresented: Binding(
-            get: { runToCancel != nil }, set: { if !$0 { runToCancel = nil } })) {
-            Button("Hủy lượt chạy", role: .destructive) {
-                if let runToCancel { Task { await model.cancelStuckRun(runToCancel) } }
-                runToCancel = nil
-            }
-        } message: { Text("Chỉ hủy được khi Worker đã báo heartbeat mới và không còn chạy lượt này. Kết quả trên Bitbucket trước khi hủy có thể chưa xác định; kiểm tra PR trước khi chạy lại.") }
-        .confirmationDialog("Cài bản cập nhật?", isPresented: $confirmUpdate) {
-            Button("Cập nhật & khởi động lại") { Task { await model.installUpdate() } }
-            Button("Để sau", role: .cancel) {}
-        } message: {
-            Text("App sẽ tải và xác minh bản mới, cài vào ~/Applications, giữ bản cũ để khôi phục rồi khởi động lại. Hãy lưu biểu mẫu đang sửa trước khi tiếp tục.")
-        }
-        .task {
-            await model.checkForUpdate()
-            await model.restoreLogin()
-            await model.checkVpnHealth()
-            if model.authenticated {
-                await model.fetchUnsuccessfulPRs()
-            }
-        }
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-            Task { await model.checkVpnHealth() }
-        }
-        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-            model.pollPRs()
-            model.tickQueue()
-            model.pollTeamsPRs()
-        }
-        .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in
-            if model.authenticated && !model.needsReauth && !model.busy { Task { await model.refresh() } }
-        }
-        .onReceive(Timer.publish(every: 600, on: .main, in: .common).autoconnect()) { _ in
-            Task { await model.checkForUpdate() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if gitModel.selectedPath != nil && !gitModel.busy {
-                gitModel.refresh()
-            }
-        }
-        .onChange(of: selectedTab) {
-            if selectedTab == 7 && gitModel.selectedPath != nil && !gitModel.busy {
-                gitModel.refresh()
-            }
-        }
-    }
-
-    private var updateModalSheet: some View {
-        VStack(spacing: 0) {
-            // Header with App Icon and Badge
-            VStack(spacing: 14) {
-                ZStack {
-                    Circle()
-                        .fill(AppPalette.blue.opacity(0.12))
-                        .frame(width: 64, height: 64)
-                    Image(systemName: "arrow.down.app.fill")
-                        .font(.system(size: 32, weight: .semibold))
-                        .foregroundStyle(AppPalette.blue)
-                }
-
-                VStack(spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text("Bản Cập Nhật Mới").font(.title2.bold())
-                        Text("v\(model.availableUpdate?.version ?? "")")
-                            .font(.caption.bold())
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(AppPalette.mint.opacity(0.18), in: Capsule())
-                            .foregroundStyle(AppPalette.mint)
-                    }
-                    Text(model.updateMessage.isEmpty ? "Đã sẵn sàng để nâng cấp phiên bản cho macOS." : model.updateMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-            }
-            .padding(.top, 28)
-            .padding(.horizontal, 24)
-
-            // Release Details Card
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkles").foregroundStyle(AppPalette.blue)
-                    Text("Thông tin bản phát hành").font(.caption.bold()).foregroundStyle(.secondary)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Phiên bản hiện tại:")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.24")
-                            .font(.caption.monospaced()).bold()
-                    }
-                    Divider()
-                    HStack {
-                        Text("Phiên bản mới:")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Text("v\(model.availableUpdate?.version ?? "")")
-                            .font(.caption.monospaced()).bold().foregroundStyle(AppPalette.mint)
-                    }
-                    if let size = model.availableUpdate?.sizeBytes {
-                        Divider()
-                        HStack {
-                            Text("Dung lượng tải về:")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                .font(.caption.monospaced())
-                        }
-                    }
-                }
-                .padding(14)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
-            }
-            .padding(.horizontal, 28)
-            .padding(.top, 18)
-
-            if model.updateBusy {
-                VStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.regular)
-                    Text(model.updateMessage.isEmpty ? "Đang tải xuống và cài đặt..." : model.updateMessage)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(.top, 16)
-            }
-
-            Spacer()
-
-            Divider()
-
-            // Footer actions
-            HStack(spacing: 12) {
-                Button("Để sau") {
-                    model.availableUpdate = nil
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.updateBusy)
-
-                Spacer()
-
-                Button {
-                    Task { await model.installUpdate() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                        Text("Cập nhật & Khởi động lại")
-                            .font(.subheadline.bold())
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.updateBusy || showingAccount || showingJob)
-            }
-            .padding(.horizontal, 24).padding(.vertical, 16)
-            .background(AppPalette.surface)
-        }
-        .frame(width: 480, height: 400)
-    }
-
-    private var login: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 22) {
-                HStack(spacing: 12) {
-                    AppLogo(size: 36)
-                    Text("BITBUCKET PR APPROVER").font(.caption.bold()).tracking(1.7).foregroundStyle(.white)
-                }
-                Spacer(minLength: 12)
-                Text("Review đúng lúc.\nChạy ngay trên Mac.")
-                    .font(.system(size: 38, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
-                Text("Một nơi để quản lý account, job và lịch sử approve. Worker gọi Bitbucket qua kết nối của máy bạn.")
-                    .font(.body).foregroundStyle(Color.white.opacity(0.82))
-                    .fixedSize(horizontal: false, vertical: true)
-                WorkflowArtwork().frame(maxWidth: .infinity).frame(height: 270)
-                HStack(spacing: 10) {
-                    Label("Token mã hóa", systemImage: "lock.shield")
-                    Label("Worker trên Mac", systemImage: "desktopcomputer")
-                }.font(.caption).foregroundStyle(Color.white.opacity(0.8))
-                Spacer(minLength: 12)
-            }
-            .padding(36).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .background(AppPalette.navy)
-            VStack(alignment: .leading, spacing: 22) {
-                Spacer()
-                Text("Chào mừng trở lại").font(.largeTitle.bold())
-                Text("Đăng nhập Control Plane để tiếp tục quản lý job.")
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Control Plane URL").font(.subheadline.bold())
-                    TextField("https://...", text: $model.server).textFieldStyle(.roundedBorder)
-                        .accessibilityHint("Dùng HTTPS hoặc localhost")
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Owner password").font(.subheadline.bold())
-                    SecureField("Nhập mật khẩu", text: $model.password).textFieldStyle(.roundedBorder)
-                        .onSubmit { Task { await model.login() } }
-                }
-                Toggle("Nhớ đăng nhập trên Mac này (Keychain)", isOn: $model.rememberPassword)
-                if !model.message.isEmpty {
-                    Label(model.message, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red).textSelection(.enabled)
-                }
-                Button {
-                    Task { await model.login() }
-                } label: {
-                    HStack {
-                        if model.busy { ProgressView().controlSize(.small) }
-                        Text(model.busy ? "Đang kết nối…" : "Kết nối & đăng nhập")
-                        Spacer()
-                        Image(systemName: "arrow.right").accessibilityHidden(true)
-                    }.frame(maxWidth: .infinity).padding(.vertical, 8)
-                }.buttonStyle(.borderedProminent).disabled(model.busy)
-                Button("Khôi phục URL mặc định") { model.resetServer() }
-                    .buttonStyle(.plain).foregroundStyle(AppPalette.blue).disabled(model.busy)
-                Spacer()
-                Text("Nếu bật ghi nhớ, Owner password chỉ lưu trong macOS Keychain. Đăng xuất sẽ xóa mật khẩu đã lưu.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: 430).padding(44)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AppPalette.canvas)
-        }
-    }
-
-    private var content: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    AppLogo(size: 42)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("GitPulse").font(.headline).foregroundStyle(.white)
-                        Text("GIT & DEVOPS SUITE").font(.caption2.bold()).tracking(1.2).foregroundStyle(Color.white.opacity(0.58))
-                    }
-                }.padding(.bottom, 20)
-                sidebarButton("Tổng quan", "square.grid.2x2", 0)
-                sidebarButton("Accounts", "key.horizontal", 1)
-                sidebarButton("Jobs", "list.bullet.rectangle", 2)
-                sidebarButton("Mac Worker", "desktopcomputer", 3)
-                sidebarButton("Lịch sử chạy", "clock.arrow.circlepath", 4)
-                sidebarButton("Town Board 2D", "map.fill", 5)
-                sidebarButton("Bật/Tắt Server", "server.rack", 6)
-                sidebarButton("Git Manager", "arrow.triangle.branch", 7)
-                sidebarButton("PR chưa xong", "exclamationmark.triangle", 8)
-                sidebarButton("Hàng đợi deployment", "list.bullet.rectangle", 10)
-                sidebarButton("Teams · PR prod", "bubble.left.and.bubble.right", 9)
-                Spacer()
-                if let local = model.workers.first(where: { $0.id == model.localWorkerId }) {
-                    Label(local.state == "ONLINE" ? "Worker online" : "Worker: \(local.state)",
-                          systemImage: local.state == "ONLINE" ? "checkmark.circle.fill" : "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(local.state == "ONLINE" ? AppPalette.mint : .orange)
-                } else {
-                    Label("Chưa ghép Worker", systemImage: "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                Button("Đăng xuất") { Task { await model.logout() } }
-                    .buttonStyle(.plain).foregroundStyle(Color.white.opacity(0.72)).padding(.top, 8)
-            }
-            .padding(18).frame(width: 218)
-            .background(AppPalette.navy)
-            VStack(spacing: 0) {
-                if selectedTab != 7 && selectedTab != 8 {
-                    HStack {
-                        Circle().fill(AppPalette.mint).frame(width: 8, height: 8).accessibilityHidden(true)
-                        Text("Control Plane").font(.caption.bold())
-                        Text(model.server).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        Spacer()
-                        Button { Task { await model.refresh() } } label: { Label("Làm mới", systemImage: "arrow.clockwise") }
-                    }.padding(.horizontal, 28).padding(.vertical, 14)
-                    Divider()
-                }
-                selectedPage
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if selectedTab != 7 && selectedTab != 8 && !model.message.isEmpty {
-                    Text(model.message).font(.caption).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AppPalette.canvas)
-        }
-    }
-
-    @ViewBuilder private var selectedPage: some View {
-        switch selectedTab {
-        case 1: accounts
-        case 2: jobs
-        case 3: worker
-        case 4: logs
-        case 5: generativeBoard
-        case 6: serverControl
-        case 7: GitManagerView(model: gitModel, appModel: model)
-        case 8: UnsuccessfulPRsView(model: model)
-        case 10: DeploymentQueueView(model: model)
-        case 9: teamsNotifications
-        default: overview
-        }
-    }
-
-    private func sidebarButton(_ title: String, _ icon: String, _ tab: Int) -> some View {
-        Button { selectedTab = tab } label: {
-            HStack(spacing: 12) {
-                Image(systemName: icon).frame(width: 20).accessibilityHidden(true)
-                Text(title)
-                Spacer()
-                if tab == 4 && model.runs.contains(where: { $0.status == "FAILED" }) {
-                    Circle().fill(.red).frame(width: 7, height: 7).accessibilityHidden(true)
-                }
-                if tab == 6 && model.pipelineBusy {
-                    ProgressView().controlSize(.mini)
-                }
-                if tab == 8 && !model.unsuccessfulPRs.isEmpty {
-                    let failCount = model.unsuccessfulPRs.filter { $0.isFailed }.count
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(failCount > 0 ? Color.red : Color.orange)
-                            .frame(width: 7, height: 7)
-                        Text("\(model.unsuccessfulPRs.count)")
-                            .font(.system(size: 10, weight: .bold))
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(failCount > 0 ? Color.red.opacity(0.85) : Color.orange.opacity(0.85), in: Capsule())
-                            .foregroundStyle(.white)
-                    }
-                }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(selectedTab == tab ? Color.white : Color.white.opacity(0.7))
-            .background(selectedTab == tab ? Color.white.opacity(0.15) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 9))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selectedTab == tab ? [.isSelected] : [])
-    }
-
-    private var overview: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                vpnControlCenterHero
-
-                HStack(spacing: 14) {
-                    stat("Accounts", model.accounts.count, "key.horizontal", "Token quản lý")
-                    stat("Jobs", model.jobs.count, "list.bullet.rectangle", "Quy tắc đã tạo")
-                    stat("Workers", model.workers.filter { $0.revokedAt == nil }.count,
-                         "desktopcomputer", "Máy đã ghép")
-                    stat("PR Chưa Xong", model.unsuccessfulPRs.count, "exclamationmark.triangle", "Build fail / pause")
-                }
-
-                HStack(alignment: .center, spacing: 18) {
-                    Image(systemName: "map.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(AppPalette.mint)
-                        .frame(width: 50, height: 50)
-                        .background(AppPalette.mint.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text("Generative Agents Town Board").font(.headline.bold())
-                            Text("Smallville 2D").font(.caption.bold())
-                                .padding(.horizontal, 8).padding(.vertical, 2)
-                                .background(AppPalette.blue.opacity(0.15), in: Capsule())
-                                .foregroundStyle(AppPalette.blue)
-                        }
-                        Text("Mô phỏng bản đồ 2D thị trấn Smallville (joonspk-research/generative_agents). Worker chạy job: Job Fail -> Tắt (OFF), Job Success -> Tiếp tục hoạt động.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Mở Town Board 2D") { selectedTab = 5 }
-                        .buttonStyle(.borderedProminent)
-                }
-                .padding(18)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 16))
-
-                if !model.unsuccessfulPRs.isEmpty {
-                    HStack(spacing: 16) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 26))
-                            .foregroundStyle(.red)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Phát hiện \(model.unsuccessfulPRs.count) Pull Request chưa thành công")
-                                .font(.headline.bold())
-                            Text("Có các PR có build bị fail hoặc đang bị pause cần kiểm tra.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Xem chi tiết build lỗi") { selectedTab = 8 }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
-                    }
-                    .padding(18)
-                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.red.opacity(0.25), lineWidth: 1))
-                }
-
-                HStack(spacing: 16) {
-                    Image(systemName: "server.rack")
-                        .font(.title)
-                        .foregroundStyle(AppPalette.blue)
-                        .frame(width: 48, height: 48)
-                        .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text("Bật / Tắt Server Môi Trường").font(.headline.bold())
-                            Text("dev · qc · uat · demo").font(.caption.bold())
-                                .padding(.horizontal, 8).padding(.vertical, 2)
-                                .background(AppPalette.mint.opacity(0.15), in: Capsule())
-                                .foregroundStyle(AppPalette.mint)
-                        }
-                        Text("Điều khiển Start/Stop và Restart dịch vụ ECS cluster qua Bitbucket Pipelines.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Điều khiển Server") { selectedTab = 6 }
-                        .buttonStyle(.borderedProminent)
-                }
-                .padding(18)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 16))
-
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Hoạt động gần đây").font(.title2.bold())
-                        Text("Lượt chạy trên Worker đang chọn").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Xem tất cả") { selectedTab = 4 }
-                }
-                if model.runs.isEmpty {
-                    HStack(spacing: 14) {
-                        Image(systemName: "clock.arrow.circlepath").font(.title2)
-                            .foregroundStyle(AppPalette.blue).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Chưa có lượt chạy").font(.headline)
-                            Text("Tạo job Dry Run và chọn Run để kiểm tra kết nối trước khi approve thật.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
-                        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-                } else {
-                    ForEach(Array(model.runs.prefix(3))) { run in
-                        HStack(spacing: 12) {
-                            Image(systemName: statusIcon(run.status))
-                                .foregroundStyle(statusColor(run.status)).accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(run.jobName).font(.headline)
-                                Text(displayDate(run.createdAt)).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(statusLabel(run.status)).font(.caption.bold()).foregroundStyle(statusColor(run.status))
-                        }.padding(14).background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                }
-                Label("Job mới mặc định Dry Run. Kiểm tra lịch sử trước khi bật approve thật.",
-                      systemImage: "info.circle")
-                    .font(.callout).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
-        }
-    }
-
-    private var vpnColor: Color {
-        switch model.vpnStatus {
-        case .connected: return AppPalette.mint
-        case .reconnecting: return Color.orange
-        case .disconnected: return Color(red: 0.95, green: 0.35, blue: 0.35)
-        case .checking: return AppPalette.blue
-        }
-    }
-
-    private var vpnControlCenterHero: some View {
-        HStack(alignment: .center, spacing: 24) {
-            // Left Column: Control Center Info, Auto Reconnect Toggle, Action Buttons
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 8) {
-                    Text("CONTROL CENTER").font(.caption.bold()).tracking(1.6)
-                        .foregroundStyle(AppPalette.mint)
-                    Text("•").foregroundStyle(.white.opacity(0.3))
-                    Text("FORTICLIENT VPN SHIELD").font(.caption.bold()).tracking(1.4)
-                        .foregroundStyle(AppPalette.blue)
-                }
-
-                Text("Tự động duyệt PR,\nkiểm soát từng lượt.")
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                // VPN Status Pill & Gateway Info
-                HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        Circle().fill(vpnColor)
-                            .frame(width: 8, height: 8)
-                        Text(model.vpnStatus == .connected ? "ĐÃ KẾT NỐI (SSL-VPN)" :
-                             model.vpnStatus == .reconnecting ? "ĐANG KẾT NỐI LẠI CHẠY ẨN..." : "ĐÃ NGẮT KẾT NỐI")
-                            .font(.caption.bold())
-                            .foregroundStyle(vpnColor)
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(vpnColor.opacity(0.16), in: Capsule())
-
-                    HStack(spacing: 5) {
-                        Image(systemName: "network").font(.caption2).foregroundStyle(.white.opacity(0.7))
-                        Text(model.vpnGatewayIp)
-                            .font(.caption.monospaced()).foregroundStyle(.white.opacity(0.85))
-                        if let ms = model.vpnLatencyMs {
-                            Text("(\(String(format: "%.1f", ms))ms)")
-                                .font(.caption2.monospaced()).foregroundStyle(AppPalette.mint)
-                        }
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Color.white.opacity(0.08), in: Capsule())
-                }
-
-                if !model.vpnStatusMessage.isEmpty {
-                    Text(model.vpnStatusMessage)
-                        .font(.caption)
-                        .foregroundStyle(vpnColor.opacity(0.95))
-                        .lineLimit(1)
-                }
-
-                // Auto Reconnect Toggle Sub-Card
-                HStack(alignment: .center, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text("Tự động kết nối lại khi mất VPN").font(.subheadline.bold())
-                                .foregroundStyle(.white)
-                            Text(model.vpnAutoReconnect ? "BẬT" : "TẮT")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(model.vpnAutoReconnect ? AppPalette.mint.opacity(0.2) : Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                                .foregroundStyle(model.vpnAutoReconnect ? AppPalette.mint : Color.white.opacity(0.6))
-                        }
-                        Text(model.vpnAutoReconnect
-                            ? "Khi rớt mạng tới 115.78.233.162, app tự động thử kết nối lại ngầm sau 5s."
-                            : "Đã tắt: Khi mất VPN, worker dừng chờ an toàn và không tự kết nối lại.")
-                            .font(.caption)
-                            .foregroundStyle(Color.white.opacity(0.7))
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { model.vpnAutoReconnect },
-                        set: { _ in model.toggleVpnAutoReconnect() }
-                    ))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.white.opacity(0.1), lineWidth: 1)
-                )
-
-                // Quick Action Buttons
-                HStack(spacing: 10) {
-                    if model.vpnStatus == .reconnecting {
-                        Button {
-                            model.cancelVpnReconnect()
-                        } label: {
-                            Label("Hủy kết nối lại", systemImage: "xmark.circle")
-                                .foregroundStyle(Color.red)
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button {
-                            Task { await model.manualReconnectVpn() }
-                        } label: {
-                            Label("Thử lại ngầm", systemImage: "arrow.clockwise")
-                        }
-                        .buttonStyle(.bordered).foregroundStyle(.white)
-                    } else if model.vpnStatus == .disconnected {
-                        Button {
-                            Task { await model.manualReconnectVpn() }
-                        } label: {
-                            Label("Kết nối lại ngầm", systemImage: "play.circle.fill")
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Button {
-                            model.openFortiClientApp()
-                        } label: {
-                            Label("Mở FortiClient", systemImage: "arrow.up.forward.app")
-                        }
-                        .buttonStyle(.bordered).foregroundStyle(.white.opacity(0.9))
-                    } else if model.vpnStatus == .connected {
-                        Button {
-                            Task { await model.manualDisconnectVpn() }
-                        } label: {
-                            Label("Ngắt kết nối", systemImage: "stop.circle")
-                                .foregroundStyle(Color.red)
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button("Tạo job") {
-                            draftJob = JobDraft(); draftJob.workerId = model.localWorkerId ?? ""
-                            jobError = ""; showingJob = true
-                        }.buttonStyle(.borderedProminent)
-
-                        Button("Xem lịch sử") { selectedTab = 4 }
-                            .buttonStyle(.bordered).foregroundStyle(.white)
-
-                        Button {
-                            model.openFortiClientApp()
-                        } label: {
-                            Label("Mở FortiClient", systemImage: "arrow.up.forward.app")
-                        }
-                        .buttonStyle(.bordered).foregroundStyle(.white.opacity(0.9))
-                    } else {
-                        Button("Tạo job") {
-                            draftJob = JobDraft(); draftJob.workerId = model.localWorkerId ?? ""
-                            jobError = ""; showingJob = true
-                        }.buttonStyle(.borderedProminent)
-
-                        Button("Xem lịch sử") { selectedTab = 4 }
-                            .buttonStyle(.bordered).foregroundStyle(.white)
-
-                        Button {
-                            model.openFortiClientApp()
-                        } label: {
-                            Label("Mở FortiClient", systemImage: "arrow.up.forward.app")
-                        }
-                        .buttonStyle(.bordered).foregroundStyle(.white.opacity(0.9))
-                    }
-
-                    Button {
-                        Task { await model.checkVpnHealth() }
-                    } label: {
-                        if model.vpnProbing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("Kiểm tra Ping", systemImage: "waveform.path.ecg")
-                        }
-                    }
-                    .buttonStyle(.bordered).foregroundStyle(.white.opacity(0.9))
-                    .disabled(model.vpnProbing)
-                }
-                .padding(.top, 4)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            // Right Column: ExpressVPN Style Radar Pulse Wave View
-            VpnRadarWaveView(
-                status: model.vpnStatus,
-                latencyMs: model.vpnLatencyMs,
-                gatewayIp: model.vpnGatewayIp,
-                isAutoReconnect: model.vpnAutoReconnect,
-                onAction: {
-                    Task {
-                        if model.vpnStatus == .connected {
-                            await model.manualDisconnectVpn()
-                        } else if model.vpnStatus == .reconnecting {
-                            model.cancelVpnReconnect()
-                        } else {
-                            await model.manualReconnectVpn()
-                        }
-                    }
-                }
-            )
-            .frame(width: 270, height: 230)
-        }
-        .padding(26)
-        .background(AppPalette.navy, in: RoundedRectangle(cornerRadius: 22))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22)
-                .stroke(vpnColor.opacity(0.35), lineWidth: 1.5)
-        )
-    }
-
-    private func stat(_ title: String, _ value: Int, _ icon: String, _ subtitle: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: icon).font(.title3).foregroundStyle(AppPalette.blue)
-                .frame(width: 38, height: 38)
-                .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(value)").font(.title2.bold()).monospacedDigit()
-                Text(title).font(.headline)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
-            .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-    }
-
-    private var accounts: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("ACCOUNTS").font(.caption.bold()).tracking(1.5).foregroundStyle(AppPalette.blue)
-                        Text("Bitbucket accounts").font(.largeTitle.bold())
-                        Text("Kết nối Bitbucket bằng Allow hoặc thêm token thủ công; credential được mã hóa trên server.")
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Kết nối Bitbucket") { Task { await model.connectBitbucket() } }
-                        .buttonStyle(.borderedProminent).disabled(model.oauthConnecting || model.needsReauth)
-                    Button {
-                        draftAccount = AccountDraft(); accountError = ""; ownerPassword = ""; showingAccount = true
-                    } label: { Label("Thêm token thủ công", systemImage: "plus") }.buttonStyle(.bordered)
-                }
-                if !model.oauthMessage.isEmpty {
-                    Label(model.oauthMessage, systemImage: model.oauthConnecting ? "hourglass" : "info.circle")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                if model.accounts.isEmpty {
-                    emptyPanel("Chưa có account", "Kết nối Bitbucket hoặc thêm token để dùng cho job.", "key.horizontal")
-                }
-                ForEach(model.accounts) { account in
-                    HStack(spacing: 16) {
-                        Image(systemName: "key.horizontal")
-                            .font(.title3).foregroundStyle(AppPalette.blue)
-                            .frame(width: 48, height: 48)
-                            .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(account.name).font(.headline)
-                            Text("\(account.credentialSource == "oauth" ? "Bitbucket OAuth" : (account.username ?? "Bearer")) · \(account.tokenPreview)")
-                                .font(.callout).foregroundStyle(.secondary)
-                            Text("\(model.jobs.filter { $0.accountId == account.id }.count) job sử dụng")
-                                .font(.caption).foregroundStyle(AppPalette.blue)
-                        }
-                        Spacer()
-                        if account.credentialSource == "oauth" {
-                            Button("Kết nối lại") { Task { await model.connectBitbucket(accountId: account.id) } }
-                                .disabled(model.oauthConnecting || model.needsReauth)
-                        } else {
-                            if account.authType == "session" {
-                                Button("Đăng nhập lại") {
-                                    loginRequest = BitbucketLoginRequest(destination: .account(account.id), forPipeline: false)
-                                }
-                            }
-                            Button("Sửa / đổi token") {
-                                draftAccount = AccountDraft(account); accountError = ""; ownerPassword = ""; showingAccount = true
-                            }
-                        }
-                        Button(role: .destructive) { accountToDelete = account } label: { Image(systemName: "trash") }
-                            .accessibilityLabel("Xóa account \(account.name)")
-                    }
-                    .padding(18).background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-                }
-                Label("OAuth tự làm mới token khi Worker nhận job. Nếu quyền bị thu hồi, bấm Kết nối lại. Token thủ công vẫn hoạt động như cũ.",
-                      systemImage: "lock.shield")
-                    .font(.callout).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
-        }
-    }
-
-    private func emptyPanel(_ title: String, _ detail: String, _ icon: String) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 30)).foregroundStyle(AppPalette.blue)
-                .accessibilityHidden(true)
-            Text(title).font(.headline)
-            Text(detail).font(.callout).foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity).padding(36)
-            .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-    }
-
-    private var sessionDestinations: [(SessionDestination, String)] {
-        model.accounts.filter { $0.authType == "session" }.map { (.account($0.id), "Account \($0.name) (cả job approve)") }
-            + [(.newAccount, "Tạo account mới"), (.local, "Chỉ dùng trên máy này")]
-    }
-
-    private var defaultSessionDestination: SessionDestination {
-        let sessions = model.accounts.filter { $0.authType == "session" }
-        if let selected = sessions.first(where: { $0.id == model.pipelineConfig.selectedAccountId }) { return .account(selected.id) }
-        if sessions.count == 1 { return .account(sessions[0].id) }
-        return sessions.isEmpty ? .newAccount : .local
-    }
-
-    private var accountForm: some View {
-        VStack(spacing: 0) {
-          Form {
-            Text(draftAccount.id == nil ? "Tạo Bitbucket account" : "Sửa Bitbucket account").font(.title2.bold())
-            TextField("Tên gợi nhớ", text: $draftAccount.name)
-            Picker("Kiểu token", selection: $draftAccount.authType) {
-                Text("Session Auth (Cookie + CSRF)").tag("session")
-                Text("Bearer").tag("bearer")
-                Text("Basic (username + token)").tag("basic")
-            }
-            if draftAccount.authType == "basic" { TextField("Username / email", text: $draftAccount.username) }
-            if draftAccount.authType == "session" {
-                HStack {
-                    Button { showingAccountLogin = true } label: { Label("Đăng nhập để tự điền", systemImage: "person.badge.key") }
-                        .buttonStyle(.borderedProminent)
-                    if !accountSessionName.isEmpty {
-                        Label("Phiên của \(accountSessionName)", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(AppPalette.mint)
-                    }
-                }
-                SecureField(draftAccount.id == nil ? "Session Cookie" : "Cookie mới (để trống nếu giữ nguyên)", text: $draftAccount.cookie)
-                SecureField("CSRF Token (để trống nếu cookie có csrftoken)", text: $draftAccount.csrfToken)
-            } else {
-                SecureField(draftAccount.id == nil ? "Token" : "Token mới (để trống nếu giữ nguyên)", text: $draftAccount.token)
-            }
-            Text("Token được mã hóa trên server và trong kho bảo mật của máy này.").font(.caption).foregroundStyle(.secondary)
-          }
-          VStack(alignment: .leading, spacing: 10) {
-            if !accountError.isEmpty {
-                Text(accountError).foregroundStyle(.red).font(.callout).accessibilityLabel("Lỗi lưu account: \(accountError)")
-            }
-            if model.needsReauth {
-                SecureField("Owner password để đăng nhập lại", text: $ownerPassword)
-                    .textFieldStyle(.roundedBorder)
-                Text("Phiên hết hạn sau khi server khởi động lại. Đăng nhập lại rồi app sẽ thử lưu, không xóa token đang nhập.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            HStack {
-                if accountSubmitting { ProgressView().controlSize(.small); Text("Đang lưu…").font(.caption) }
-                Spacer()
-                Button("Hủy") { showingAccount = false }.disabled(accountSubmitting)
-                Button(model.needsReauth ? "Đăng nhập & lưu" : "Lưu") {
-                    accountError = ""; accountSubmitting = true
-                    Task {
-                        if model.needsReauth {
-                            let loggedIn = await model.reauthenticate(ownerPassword)
-                            ownerPassword = ""
-                            if !loggedIn { accountSubmitting = false; accountError = model.message; return }
-                        }
-                        let saved = await model.saveAccount(draftAccount)
-                        accountSubmitting = false
-                        if saved { draftAccount.token = ""; draftAccount.cookie = ""; draftAccount.csrfToken = ""; showingAccount = false }
-                        else { accountError = model.message }
-                    }
-                }.buttonStyle(.borderedProminent)
-                    .disabled(
-                        accountSubmitting || model.busy ||
-                        (model.needsReauth && ownerPassword.isEmpty && !model.hasSavedPassword) ||
-                        draftAccount.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                        (draftAccount.authType == "basic" && draftAccount.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ||
-                        (draftAccount.id == nil && (
-                            draftAccount.authType == "session"
-                                ? draftAccount.cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                : draftAccount.token.isEmpty
-                        ))
-                    )
-            }
-          }.padding()
-        }.frame(width: 520, height: model.needsReauth ? 490 : 430)
-        .onAppear { accountSessionName = "" }
-        .sheet(isPresented: $showingAccountLogin) {
-            BitbucketLoginSheet(network: model.bitbucketLoginSession) { session, identity, _ in
-                draftAccount.cookie = session.cookie
-                draftAccount.csrfToken = session.csrfToken
-                if draftAccount.name.isEmpty { draftAccount.name = "Bitbucket - \(identity.displayName)" }
-                accountSessionName = identity.displayName
-                return nil
-            }
-        }
-    }
-
-    private var jobs: some View {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("AUTOMATION").font(.caption.bold()).tracking(1.5).foregroundStyle(AppPalette.blue)
-                    Text("Approval jobs").font(.largeTitle.bold())
-                    Text("Mỗi job dùng một Worker. Một Worker có thể xử lý nhiều job tuần tự.")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    draftJob = JobDraft()
-                    draftJob.workerId = model.localWorkerId ?? ""
-                    jobError = ""; ownerPassword = ""; showingJob = true
-                } label: { Label("Tạo job", systemImage: "plus") }.buttonStyle(.borderedProminent) }
-            if model.jobs.isEmpty {
-                emptyPanel("Chưa có job", "Tạo job Dry Run đầu tiên để kiểm tra rule và kết nối Bitbucket.", "list.bullet.rectangle")
-            }
-            ForEach(model.jobs) { job in
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .top, spacing: 14) {
-                        Image(systemName: job.enabled ? "bolt.circle.fill" : "pause.circle.fill")
-                            .font(.title3).foregroundStyle(job.enabled ? AppPalette.mint : .orange)
-                            .frame(width: 44, height: 44)
-                            .background((job.enabled ? AppPalette.mint : Color.orange).opacity(0.12),
-                                        in: RoundedRectangle(cornerRadius: 12))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(job.name).font(.title3.bold())
-                            Text(job.description.flatMap { $0.isEmpty ? nil : $0 } ?? "Quy tắc tự động duyệt pull request")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(job.enabled ? "ĐANG BẬT" : "TẠM DỪNG")
-                            .font(.caption.bold())
-                            .foregroundStyle(job.enabled ? AppPalette.mint : .orange)
-                    }
-                    HStack(spacing: 12) {
-                        Label(job.dryRun ? "Dry Run" : "Approve thật", systemImage: "shield.lefthalf.filled")
-                        Label("Mỗi \(job.intervalSeconds)s", systemImage: "clock")
-                        Label("\(job.rules.repositories.count) repo", systemImage: "folder")
-                        Label(model.workers.first(where: { $0.id == job.workerId })?.name ?? "Worker chưa gán",
-                              systemImage: "desktopcomputer")
-                        if job.autoMergeOnSuccessfulBuild == true {
-                            Label("Auto-merge sau CI: \((job.rules.mergeTargetBranches ?? []).joined(separator: ", ").isEmpty ? "chưa chọn branch" : (job.rules.mergeTargetBranches ?? []).joined(separator: ", "))", systemImage: "arrow.triangle.merge")
-                        }
-                    }.font(.caption).foregroundStyle(.secondary)
-                    Divider()
-                    HStack(spacing: 10) {
-                        if job.executionMode == "worker", job.workerId == model.localWorkerId,
-                           !(job.accountId ?? "").isEmpty {
-                            Button { Task {
-                                model.selectedWorkerId = job.workerId ?? ""
-                                await model.runJob(job)
-                                selectedTab = 4; selectedRunId = nil
-                            } } label: { Label(job.dryRun ? "Chạy mô phỏng" : "Run ngay", systemImage: "play.fill") }
-                                .buttonStyle(.borderedProminent)
-                        } else {
-                            Button("Thiết lập Mac") {
-                                draftJob = JobDraft(job); draftJob.workerId = model.localWorkerId ?? ""
-                                draftJob.enabled = false; draftJob.dryRun = true
-                                jobError = "Chọn account và Worker của Mac này, sau đó kiểm tra Dry Run."
-                                ownerPassword = ""; showingJob = true
-                            }.buttonStyle(.borderedProminent)
-                        }
-                        Button(job.enabled ? "Tạm dừng" : "Bật lại") { Task { await model.toggle(job) } }
-                        Button("Sửa") { draftJob = JobDraft(job); jobError = ""; ownerPassword = ""; showingJob = true }
-                        Spacer()
-                        Button(role: .destructive) { jobToDelete = job } label: { Image(systemName: "trash") }
-                            .accessibilityLabel("Xóa job \(job.name)")
-                    }
-                }.padding(20).background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 16))
-            }
-            Label("Job Server cũ cần chuyển sang Mac Worker và kiểm tra Dry Run trước khi bật lại.",
-                  systemImage: "info.circle")
-                .font(.callout).foregroundStyle(.secondary)
-          }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
-        }
-    }
-
-    private var jobForm: some View {
-        VStack(spacing: 0) {
-          HStack {
-            Text(draftJob.id == nil ? "Tạo job tự động" : "Sửa job").font(.title2.bold())
-            Spacer()
-          }
-          .padding(.horizontal, 24).padding(.vertical, 18)
-          Divider()
-          ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 14) {
-            LabeledContent("Tên job") {
-                TextField("Tên job", text: $draftJob.name)
-            }
-            LabeledContent("Mô tả") {
-                TextField("Mô tả (tùy chọn)", text: $draftJob.description)
-            }
-            Picker("Bitbucket account", selection: $draftJob.accountId) {
-                Text("Chọn account").tag("")
-                ForEach(model.accounts) { account in Text(account.name).tag(account.id) }
-            }
-            Picker("Mac Worker", selection: $draftJob.workerId) {
-                Text("Chọn Worker").tag("")
-                ForEach(model.workers.filter { $0.revokedAt == nil && $0.id == model.localWorkerId }) { worker in
-                    Text("\(worker.name) (\(worker.state)\(worker.supportsAccountLeases == true ? "" : ", cần nâng cấp"))").tag(worker.id)
-                }
-            }
-            if model.localWorkerId == nil {
-                Text("Mac này chưa ghép Worker với server đang chọn. Vào tab Mac Worker để ghép đôi trước.")
-                    .font(.caption).foregroundStyle(.orange)
-            }
-            LabeledContent("Repository") {
-                TextField("workspace/repo, ngăn bằng dấu phẩy", text: $draftJob.repositories)
-            }
-            LabeledContent("Target branches") {
-                TextField("dev, main, release/*", text: $draftJob.targetBranches)
-            }
-            LabeledContent("Source branches") {
-                TextField("Để trống = tất cả", text: $draftJob.sourceBranches)
-            }
-            LabeledContent("Author whitelist") {
-                TextField("Để trống = tất cả", text: $draftJob.authors)
-            }
-            LabeledContent("Author blacklist") {
-                TextField("Author blacklist", text: $draftJob.blockedAuthors)
-            }
-            LabeledContent("Title phải có") {
-                TextField("Title phải có", text: $draftJob.titleIncludes)
-            }
-            LabeledContent("Title loại trừ") {
-                TextField("Title loại trừ", text: $draftJob.titleExcludes)
-            }
-            Stepper("Chu kỳ: \(draftJob.intervalSeconds) giây", value: $draftJob.intervalSeconds, in: 10...86400, step: 5)
-            Stepper("Số approval tối thiểu: \(draftJob.minApprovals)", value: $draftJob.minApprovals, in: 0...20)
-            Toggle("Bật lịch tự động", isOn: $draftJob.enabled)
-            Toggle("Dry Run — chưa approve thật", isOn: $draftJob.dryRun)
-            Toggle("Bỏ qua PR của chính account", isOn: $draftJob.excludeSelf)
-            Toggle("Bỏ qua Draft", isOn: $draftJob.ignoreDrafts)
-            Toggle("Bỏ qua PR conflict", isOn: $draftJob.ignoreConflicts)
-            Text("Worker approve khi commit nguồn có ít nhất một pipeline PR hoặc deployment thành công.")
-                .font(.caption).foregroundStyle(.secondary)
-            Toggle("Tự merge sau approve và CI thành công", isOn: $draftJob.autoMergeOnSuccessfulBuild)
-            if draftJob.autoMergeOnSuccessfulBuild {
-                LabeledContent("Merge branches") {
-                    TextField("dev, qc (không nhập uat)", text: $draftJob.mergeTargetBranches)
-                }
-                Text("Chỉ merge PR khớp rule, có CI xanh, được account này approve và commit nguồn không đổi. Để trống danh sách branch sẽ không merge. Dry Run không merge.")
-                    .font(.caption).foregroundStyle(.orange)
-                if model.workers.first(where: { $0.id == draftJob.workerId })?.supportsAutoMerge != true {
-                    Text("Worker cần được cập nhật. Vào Mac Worker → Kiểm tra / cập nhật Worker trước khi lưu.")
-                        .font(.caption).foregroundStyle(.red)
-                }
-            }
-            }
-            .textFieldStyle(.roundedBorder)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(24)
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          Divider()
-          VStack(alignment: .leading, spacing: 10) {
-            if !jobError.isEmpty {
-                Text(jobError).foregroundStyle(.red).font(.callout)
-                    .lineLimit(3).help(jobError)
-                    .accessibilityLabel("Lỗi lưu job: \(jobError)")
-            }
-            if model.needsReauth {
-                SecureField("Owner password để đăng nhập lại", text: $ownerPassword)
-                    .textFieldStyle(.roundedBorder)
-                Text("Phiên hết hạn. Đăng nhập lại rồi app sẽ thử lưu job mà không xóa dữ liệu form.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            HStack {
-                if jobSubmitting { ProgressView().controlSize(.small); Text("Đang lưu…").font(.caption) }
-                Spacer()
-                Button("Hủy") { showingJob = false }.disabled(jobSubmitting)
-                Button(model.needsReauth ? "Đăng nhập & lưu job" : "Lưu job") {
-                    jobError = ""; jobSubmitting = true
-                    Task {
-                        if model.needsReauth {
-                            let loggedIn = await model.reauthenticate(ownerPassword)
-                            ownerPassword = ""
-                            if !loggedIn { jobSubmitting = false; jobError = model.message; return }
-                        }
-                        let saved = await model.saveJob(draftJob)
-                        jobSubmitting = false
-                        if saved { showingJob = false }
-                        else { jobError = model.message }
-                    }
-                }.buttonStyle(.borderedProminent)
-                    .disabled(jobSubmitting || model.busy || (model.needsReauth && ownerPassword.isEmpty && !model.hasSavedPassword) || draftJob.name.isEmpty || draftJob.repositories.split(separator: ",").allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } || draftJob.accountId.isEmpty || draftJob.workerId.isEmpty || (draftJob.autoMergeOnSuccessfulBuild && draftJob.mergeTargetBranches.split(separator: ",").allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) || (draftJob.autoMergeOnSuccessfulBuild && model.workers.first(where: { $0.id == draftJob.workerId })?.supportsAutoMerge != true))
-            }
-          }.padding(.horizontal, 24).padding(.vertical, 16)
-        }.frame(width: 680, height: 640)
-    }
-
-    private var worker: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                Text("MAC EXECUTION").font(.caption.bold()).tracking(1.5).foregroundStyle(AppPalette.blue)
-                Text("Worker trên Mac").font(.largeTitle.bold())
-                Text("Bitbucket được gọi từ máy của bạn. Một Worker có thể chạy nhiều job nhưng xử lý từng lượt một.")
-                    .foregroundStyle(.secondary)
-                HStack(alignment: .top, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if let local = model.workers.first(where: { $0.id == model.localWorkerId }) {
-                            HStack(alignment: .top, spacing: 14) {
-                                Image(systemName: "desktopcomputer")
-                                    .font(.title2).foregroundStyle(AppPalette.blue)
-                                    .frame(width: 48, height: 48)
-                                    .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(local.name).font(.title3.bold()).textSelection(.enabled)
-                                    Text("Worker ID: \(local.id)").font(.caption.monospaced())
-                                        .foregroundStyle(.secondary).textSelection(.enabled)
-                                }
-                                Spacer()
-                                Text(local.supportsAccountLeases == true ? local.state : "CẦN NÂNG CẤP")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(local.state == "ONLINE" && local.supportsAccountLeases == true ? AppPalette.mint : .orange)
-                            }
-                            Divider()
-                            Text("\(model.jobs.filter { $0.executionMode == "worker" && $0.workerId == local.id }.count) job được giao")
-                                .font(.headline)
-                            Text("Các job chia sẻ Worker này sẽ được xếp hàng và thực hiện tuần tự.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        } else {
-                            Text("Chưa ghép Worker trên Mac này").font(.title3.bold())
-                            Text("Ghép đôi để job chạy qua VPN và IP của Mac. App tự chuẩn bị runtime và chạy nền.")
-                                .foregroundStyle(.secondary)
-                        }
-                        Button { Task { await model.connectWorker() } } label: {
-                            Label(model.localWorkerId == nil ? "Ghép đôi & chạy nền" : "Kiểm tra / cập nhật Worker",
-                                  systemImage: "arrow.triangle.2.circlepath")
-                        }.buttonStyle(.borderedProminent).disabled(model.busy)
-                        if model.localWorkerId != nil {
-                            Button { Task { await model.restartWorker() } } label: {
-                                Label("Restart Worker", systemImage: "arrow.clockwise.circle")
-                            }.buttonStyle(.bordered).disabled(model.busy)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(24)
-                    .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 18))
-                    VStack(alignment: .leading, spacing: 12) {
-                        WorkflowArtwork().frame(height: 190)
-                        Text("Xử lý tại máy của bạn").font(.headline)
-                        Text("Worker tiếp tục chạy khi đóng cửa sổ app. Nếu mất VPN, job tạm chờ và tự thử lại khi kết nối phục hồi.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                    .frame(width: 310).padding(18)
-                    .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 18))
-                }
-                Label("App không bật hoặc tắt VPN. Hãy tự duy trì kết nối VPN nếu Bitbucket nội bộ yêu cầu.",
-                      systemImage: "info.circle")
-                    .font(.callout).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
-        }
-    }
-
-    private var logs: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Lịch sử chạy").font(.largeTitle.bold())
-                    Text("Một lượt chạy là một record, kể cả khi không tìm thấy PR. Tự cập nhật mỗi 10 giây.")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if model.historyLoading { ProgressView().controlSize(.small).accessibilityLabel("Đang tải lịch sử") }
-                Button { Task { await model.refreshHistory() } } label: { Label("Làm mới", systemImage: "arrow.clockwise") }
-                    .disabled(model.historyLoading)
-            }
-            HStack {
-                Picker("Worker", selection: Binding(
-                    get: { model.selectedWorkerId },
-                    set: { workerId in
-                        model.selectedWorkerId = workerId
-                        selectedRunId = nil
-                        Task { await model.refreshHistory() }
-                    })) {
-                    if model.workers.isEmpty { Text("Chưa có Worker").tag("") }
-                    ForEach(model.workers) { item in
-                        Text("\(item.name)\(item.id == model.localWorkerId ? " — Mac này" : "")").tag(item.id)
-                    }
-                }
-                .frame(maxWidth: 340)
-                Spacer()
-                Picker("Trạng thái", selection: $runFilter) {
-                    Text("Tất cả").tag("Tất cả")
-                    Text("Đang chờ/chạy").tag("Đang chờ/chạy")
-                    Text("Thành công").tag("Thành công")
-                    Text("Thất bại").tag("Thất bại")
-                }.frame(width: 220)
-            }
-            if !model.runHistoryAvailable {
-                Label("Server chưa có API lịch sử chạy. Cần deploy backend mới.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
-            if !model.historyError.isEmpty {
-                Label(model.historyError, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-            }
-            HStack(spacing: 10) {
-                historyStat("Tổng lượt", model.runs.count, "clock.arrow.circlepath")
-                historyStat("Hoàn tất", model.runs.filter { $0.status == "COMPLETED" }.count, "checkmark.circle")
-                historyStat("Thất bại", model.runs.filter { $0.status == "FAILED" }.count, "xmark.circle")
-                historyStat("Đang chờ/chạy", model.runs.filter { !["COMPLETED", "FAILED"].contains($0.status) }.count, "hourglass")
-            }
-            HStack(spacing: 12) {
-                List(selection: $selectedRunId) {
-                    if filteredRuns.isEmpty {
-                        Text(model.historyLoading ? "Đang tải lượt chạy…" : "Không có lượt chạy phù hợp. Chọn Worker khác hoặc bấm Run để tạo lượt mới.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(filteredRuns) { run in
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: statusIcon(run.status))
-                                .foregroundStyle(statusColor(run.status))
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(run.jobName).font(.headline).lineLimit(1)
-                                    Spacer(minLength: 8)
-                                    Text(statusLabel(run.status)).font(.caption.bold()).foregroundStyle(statusColor(run.status))
-                                }
-                                Text("\(displayDate(run.createdAt)) · \(run.trigger == "MANUAL" ? "Run thủ công" : "Lịch tự động")")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                if let result = run.result {
-                                    Text("PR \(result.pullRequestsScanned) · \(approvalSummary(run)) · Bỏ qua \(result.skipped) · Lỗi \(result.failed)")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }.padding(.vertical, 7).tag(run.executionId)
-                    }
-                }
-                .frame(minWidth: 330, maxWidth: 430)
-                Group {
-                    if let run = model.runs.first(where: { $0.executionId == selectedRunId }) {
-                        runDetail(run)
-                    } else {
-                        VStack(spacing: 12) {
-                            Image(systemName: "doc.text.magnifyingglass").font(.system(size: 34)).foregroundStyle(.secondary)
-                            Text("Chọn một lượt chạy để xem chi tiết").font(.headline)
-                            Text("Trạng thái, kết quả và từng PR sẽ hiển thị tại đây.").foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            }
-        }.padding()
-    }
-
-    private var filteredRuns: [WorkerRun] {
-        model.runs.filter { run in
-            switch runFilter {
-            case "Thành công": return run.status == "COMPLETED"
-            case "Thất bại": return run.status == "FAILED"
-            case "Đang chờ/chạy": return !["COMPLETED", "FAILED"].contains(run.status)
-            default: return true
-            }
-        }
-    }
-
-    private func historyStat(_ title: String, _ count: Int, _ icon: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).foregroundStyle(.blue).accessibilityHidden(true)
-            VStack(alignment: .leading) {
-                Text("\(count)").font(.title3.bold()).monospacedDigit()
-                Text(title).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }.padding(12).frame(maxWidth: .infinity).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func runDetail(_ run: WorkerRun) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Image(systemName: statusIcon(run.status)).foregroundStyle(statusColor(run.status))
-                        .accessibilityHidden(true)
-                    Text(statusLabel(run.status)).font(.title2.bold())
-                }
-                Text(run.jobName).font(.headline)
-                if !["COMPLETED", "FAILED"].contains(run.status) {
-                    Button("Hủy lượt treo") { runToCancel = run }
-                        .buttonStyle(.bordered).disabled(model.busy)
-                }
-                if run.dryRun == true {
-                    Label("Dry Run — chỉ mô phỏng, chưa gửi approve lên Bitbucket", systemImage: "eye")
-                        .font(.subheadline.bold()).foregroundStyle(.orange)
-                }
-                Text("Bắt đầu: \(displayDate(run.startedAt ?? run.createdAt))")
-                if let completed = run.completedAt { Text("Kết thúc: \(displayDate(completed))") }
-                Text("Lượt chạy: \(run.executionId)").font(.caption.monospaced()).textSelection(.enabled)
-                Text("Worker: \(run.workerId)").font(.caption.monospaced()).textSelection(.enabled)
-                if let result = run.result {
-                    Divider()
-                    Text("Kết quả").font(.headline)
-                    Text("Repo \(result.repositoriesScanned) · PR \(result.pullRequestsScanned) · Khớp \(result.matched)")
-                    Text("\(approvalSummary(run)) · Đã approve trước đó \(result.alreadyApproved) · Bỏ qua \(result.skipped) · Lỗi \(result.failed)")
-                    if let reason = result.failureReason, !reason.isEmpty {
-                        Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.red).textSelection(.enabled)
-                    }
-                } else {
-                    Text("Worker chưa gửi kết quả cuối. Lượt chạy sẽ tự cập nhật.").foregroundStyle(.secondary)
-                }
-                Divider()
-                Text("Chi tiết PR").font(.headline)
-                let details = model.logs.filter { $0.executionId == run.executionId }
-                if details.isEmpty { Text("Không có log PR trong lượt này.").foregroundStyle(.secondary) }
-                ForEach(details) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(item.status == "DRY_RUN" ? "DRY_RUN (chưa approve)" : item.status == "SCANNING_REPO" ? ((item.repository ?? "").contains("/") ? "Đang quét repo" : "Đang lấy PR") : item.status) · \(item.repository ?? "Worker")").font(.subheadline.bold())
-                        if let title = item.prTitle { Text(title) }
-                        if let reason = item.failureReason { Text(reason).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
-        }
-    }
-
-    private var workersJsonString: String {
-        let list: [[String: Any]] = model.workers.map { worker in
-            [
-                "id": worker.id,
-                "name": worker.name,
-                "state": worker.state,
-                "lastHeartbeatAt": worker.lastHeartbeatAt ?? "",
-                "activeExecutionId": worker.activeExecutionId ?? ""
-            ]
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: list),
-              let str = String(data: data, encoding: .utf8) else { return "[]" }
-        return str
-    }
-
-    private var runsJsonString: String {
-        let list: [[String: Any]] = model.runs.prefix(30).map { run in
-            var dict: [String: Any] = [
-                "executionId": run.executionId,
-                "jobId": run.jobId,
-                "jobName": run.jobName,
-                "workerId": run.workerId,
-                "status": run.status,
-                "createdAt": run.createdAt,
-                "approved": run.result?.approved ?? 0,
-                "failed": run.result?.failed ?? 0
-            ]
-            if let reason = run.result?.failureReason {
-                dict["failureReason"] = reason
-            }
-            return dict
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: list),
-              let str = String(data: data, encoding: .utf8) else { return "[]" }
-        return str
-    }
-
-    private var generativeBoard: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text("Generative Agents Town Board").font(.headline.bold())
-                        Text("Smallville 2D").font(.caption.bold())
-                            .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(AppPalette.blue.opacity(0.18), in: Capsule())
-                            .foregroundStyle(AppPalette.blue)
-                    }
-                    Text("Bản đồ thị trấn 2D mô phỏng Stanford Generative Agents (joonspk-research/generative_agents). Phản ứng Worker: Job Fail -> Tắt (OFF), Job Success -> Tiếp tục tuần tra.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    Task { await model.refresh() }
-                } label: {
-                    Label("Làm mới", systemImage: "arrow.clockwise")
-                }
-            }
-            .padding(.horizontal, 20).padding(.vertical, 12)
-            .background(AppPalette.surface)
-            Divider()
-            GenerativeAgentsBoardView(workersJson: workersJsonString, runsJson: runsJsonString)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func approvalSummary(_ run: WorkerRun) -> String {
-        guard let result = run.result else { return "Chưa có kết quả" }
-        if run.dryRun == true {
-            return "Đã approve thật 0 · Dự kiến \(result.wouldApprove ?? result.approved)"
-        }
-        return "Đã approve thật \(result.approved) · Đã merge \(result.merged ?? 0)"
-    }
-
-    private func statusIcon(_ status: String) -> String {
-        status == "COMPLETED" ? "checkmark.circle.fill" : status == "FAILED" ? "xmark.circle.fill" : "clock.fill"
-    }
-
-    private func statusColor(_ status: String) -> Color {
-        status == "COMPLETED" ? .green : status == "FAILED" ? .red : .orange
-    }
-
-    private func statusLabel(_ status: String) -> String {
-        switch status {
-        case "COMPLETED": return "Hoàn tất"
-        case "FAILED": return "Thất bại"
-        case "QUEUED": return "Đang chờ"
-        case "LEASED", "RUNNING": return "Đang chạy"
-        case "RETRYABLE": return "Chờ kết nối"
-        default: return status
-        }
-    }
-
-    private var teamsNotifications: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Teams · PR vào prod").font(.title.bold())
-                    Text("Thông báo PR đang Open vào prod, người tạo, link PR và mã Jira. Tự quét khi GitPulse mở và đã đăng nhập.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if model.teamsBusy { ProgressView().controlSize(.small) }
-                Button("Quét ngay") { model.pollTeamsPRs(force: true) }
-                    .disabled(model.teamsBusy || !model.teamsConfig.enabled)
-            }.padding(24)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    GroupBox("Theo dõi") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Toggle("Bật thông báo PR Open vào prod", isOn: $draftTeamsConfig.enabled)
-                            LabeledContent("Repositories") {
-                                TextField("workspace/repo, workspace/other-repo", text: $draftTeamsConfig.repositories)
-                                    .textFieldStyle(.roundedBorder)
-                            }
-                            Button("Lấy repository từ Jobs") {
-                                draftTeamsConfig.repositories = Array(Set(model.jobs.flatMap { $0.rules.repositories }.compactMap(PRIdentity.repository))).sorted().joined(separator: ", ")
-                            }
-                            LabeledContent("Nhánh đích") {
-                                TextField("prod (hoặc prod, production)", text: $draftTeamsConfig.branches).textFieldStyle(.roundedBorder)
-                            }
-                            Text("Quét tất cả PR đang Open, kể cả PR tạo trước lúc bật. Mỗi PR chỉ gửi một lần vào chat này; trạng thái chống trùng được giữ khi mở lại app.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text("Dùng tài khoản Bitbucket trong Bật/Tắt Server → Cấu hình nâng cao. Chỉ báo PR còn Open và nhắm đúng nhánh đích. Quét tối thiểu mỗi 60 giây; chu kỳ tăng theo số repository.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }.padding(10)
-                    }
-                    GroupBox("Teams — lấy thông tin từ request POST /messages") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            LabeledContent("Request URL") { TextField("https://teams.cloud.microsoft/api/chatsvc/.../messages", text: $draftTeamsConfig.endpoint).textFieldStyle(.roundedBorder) }
-                            LabeledContent("fromUserId") { TextField("8:orgid:<UUID trong payload>", text: $draftTeamsConfig.sender).textFieldStyle(.roundedBorder) }
-                            LabeledContent("Bearer token") { SecureField("Authorization: Bearer ...", text: $draftTeamsConfig.bearer).textFieldStyle(.roundedBorder) }
-                            LabeledContent("Cookie (tuỳ chọn)") { SecureField("Cookie của Teams", text: $draftTeamsConfig.cookie).textFieldStyle(.roundedBorder) }
-                            LabeledContent("CSRF (tuỳ chọn)") { SecureField("Giá trị CSRF nếu request có", text: $draftTeamsConfig.csrf).textFieldStyle(.roundedBorder) }
-                            LabeledContent("Tên header CSRF") { TextField("x-csrftoken", text: $draftTeamsConfig.csrfHeader).textFieldStyle(.roundedBorder) }
-                            Text("Request mẫu dùng Bearer; Cookie/CSRF không thay thế Bearer. Token hết hạn: cập nhật tại đây rồi lưu. Credential lưu trong vault mã hoá trên Mac, không gửi lên Control Plane.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }.padding(10)
-                    }
-                    GroupBox("Jira") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            TextField("Jira URL hoặc link board, ví dụ https://company.atlassian.net", text: $draftTeamsConfig.jiraBaseURL).textFieldStyle(.roundedBorder)
-                            Picker("Xác thực Jira", selection: Binding(get: { draftTeamsConfig.jiraAuthType ?? "none" }, set: { draftTeamsConfig.jiraAuthType = $0 })) {
-                                Text("Không đăng nhập (ticket public)").tag("none")
-                                Text("Email / username + API token Atlassian").tag("basic")
-                                Text("OAuth access token (Bearer)").tag("bearer")
-                                Text("Session Cookie").tag("cookie")
-                            }.pickerStyle(.menu)
-                            if draftTeamsConfig.jiraAuthType == "basic" {
-                                TextField("Email Atlassian / Jira username", text: Binding(get: { draftTeamsConfig.jiraUsername ?? "" }, set: { draftTeamsConfig.jiraUsername = $0 })).textFieldStyle(.roundedBorder)
-                            }
-                            if (draftTeamsConfig.jiraAuthType ?? "none") != "none" {
-                                SecureField("Jira API token / Bearer / Cookie", text: Binding(get: { draftTeamsConfig.jiraCredential ?? "" }, set: { draftTeamsConfig.jiraCredential = $0 })).textFieldStyle(.roundedBorder)
-                            }
-                            if ["basic", "bearer"].contains(draftTeamsConfig.jiraAuthType ?? "none") {
-                                Picker("Kết nối API", selection: Binding(get: { draftTeamsConfig.jiraAPIRoute ?? "auto" }, set: { draftTeamsConfig.jiraAPIRoute = $0 })) {
-                                    Text("Tự động").tag("auto")
-                                    Text("API token thường — Jira site").tag("site")
-                                    Text("API token có scopes — Atlassian API").tag("scoped")
-                                }.pickerStyle(.menu)
-                            }
-                            Toggle("Gắn PR vào task và release Unreleased mới nhất", isOn: Binding(get: { draftTeamsConfig.jiraSyncEnabled != false }, set: { draftTeamsConfig.jiraSyncEnabled = $0 }))
-                            Text("Thêm link PR vào task và thêm Fix Version vào release chưa phát hành, chưa archive mới nhất theo thứ tự Jira. Giữ các version có sẵn; task đã đồng bộ không tự chuyển sang release sau. Comment mới được kiểm tra mỗi 5 phút hoặc Quét ngay.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            HStack {
-                                TextField("Mã/link ticket để kiểm tra, ví dụ DP2-433", text: $jiraTestIssue).textFieldStyle(.roundedBorder)
-                                Button("Kiểm tra Jira") { Task { await model.testJira(config: draftTeamsConfig, issue: jiraTestIssue) } }
-                                    .disabled(model.jiraTesting || jiraTestIssue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                if model.jiraTesting { ProgressView().controlSize(.small) }
-                            }
-                            if !model.jiraTestMessage.isEmpty { Text(model.jiraTestMessage).font(.caption).textSelection(.enabled) }
-                            Text("API token tạo ở Atlassian dùng Email + API token; Bearer dành cho OAuth. Nút kiểm tra chỉ đọc project/Fix Version và release Unreleased, dùng cấu hình đang nhập; không ghi Jira/Teams.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text("Teams chỉ gửi link PR và mã Jira lấy từ tiêu đề, mô tả và các comment chưa xoá. Không lấy mô tả Jira, không đính kèm card. Thêm ticket sau khi đã notify vẫn đồng bộ Jira, không gửi lại Teams.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text("Đồng bộ cần Browse Projects, Link Issues, Edit Issues và token có scope đọc/ghi Jira. Credential vẫn lưu trong vault; lỗi Jira không chặn notify Teams.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }.padding(10)
-                    }
-                    Text(model.teamsStatus).font(.callout).textSelection(.enabled)
-                    GroupBox("Đồng bộ Jira / Release note") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(model.jiraSyncStatus).font(.caption).textSelection(.enabled)
-                            ForEach(Array(model.jiraSyncRecords.filter { $0.site == JiraIssueReference.normalizedBase(model.teamsConfig.jiraBaseURL) }.prefix(100))) { record in
-                                Divider()
-                                Text("\(record.repository) #\(record.number) → \(record.ticket)").font(.callout)
-                                Text(record.detail).font(.caption).foregroundStyle(record.complete ? Color.green : Color.orange).textSelection(.enabled)
-                            }
-                        }.padding(10)
-                    }
-                    if !model.teamsNotices.isEmpty {
-                        GroupBox("Lịch sử thông báo") {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Nếu mất mạng/đóng app giữa lúc gửi, trạng thái sẽ là chưa xác định và không tự gửi lại. Kiểm tra chat Teams trước khi xử lý thủ công.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                ForEach(Array(model.teamsNotices.prefix(50))) { notice in
-                                    Divider()
-                                    HStack(alignment: .top) {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Link("\(notice.repository) #\(notice.number): \(notice.title)", destination: URL(string: "https://bitbucket.org/\(notice.repository)/pull-requests/\(notice.number)")!)
-                                            Text(notice.observedAt.formatted()).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Text(notice.detail).font(.caption).foregroundStyle(notice.state == "sent" ? Color.green : Color.orange)
-                                            .frame(maxWidth: 320, alignment: .trailing)
-                                    }
-                                }
-                            }.padding(10)
-                        }
-                    }
-                }.padding(24)
-            }
-            Divider()
-            HStack {
-                Text("Lưu để áp dụng cấu hình và bắt đầu quét.").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Lưu cấu hình Teams") { model.saveTeamsConfig(draftTeamsConfig) }
-                    .buttonStyle(.borderedProminent).disabled(model.teamsBusy)
-            }.padding(18)
-        }
-        .onAppear { draftTeamsConfig = model.teamsConfig }
-    }
-
-    // MARK: - Server Control (dev, qc, uat, demo)
-
-    private var serverControl: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                // Header Section
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("AWS ECS CLOUD PIPELINES").font(.caption.bold()).tracking(1.5).foregroundStyle(AppPalette.blue)
-                        Text("Bật / Tắt Server Môi Trường").font(.largeTitle.bold())
-                        Text("Điều khiển Start/Stop và Restart dịch vụ ECS cluster qua Bitbucket Pipelines.")
-                            .font(.body).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    HStack(spacing: 10) {
-                        Button {
-                            draftPipelineConfig = model.pipelineConfig
-                            showingPipelineConfig = true
-                        } label: {
-                            Label("Cấu hình nâng cao", systemImage: "gearshape")
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button {
-                            let repo = model.pipelineConfig.repository.isEmpty ? "msm-software/digifact-utilities" : model.pipelineConfig.repository
-                            if let url = URL(string: "https://bitbucket.org/\(repo)/pipelines") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        } label: {
-                            Label("Mở Bitbucket", systemImage: "safari")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-
-                // Bitbucket Authentication Header (Clean, Pro Max - Account Only)
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        HStack(spacing: 10) {
-                            Image(systemName: "person.crop.circle.badge.checkmark")
-                                .font(.title2)
-                                .foregroundStyle(model.hasValidPipelineAuth() ? AppPalette.mint : .orange)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Tài khoản Bitbucket Pipelines").font(.headline.bold())
-                                Text("Chọn tài khoản để tự động nạp cấu hình xác thực cho toàn bộ thao tác Bật/Tắt Server.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if model.hasValidPipelineAuth() {
-                            Label("Đã xác thực & Sẵn sàng", systemImage: "checkmark.circle.fill")
-                                .font(.caption.bold())
-                                .foregroundStyle(AppPalette.mint)
-                                .padding(.horizontal, 10).padding(.vertical, 4)
-                                .background(AppPalette.mint.opacity(0.15), in: Capsule())
-                        } else {
-                            Label("Cần Cookie hoặc Token", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption.bold())
-                                .foregroundStyle(.orange)
-                                .padding(.horizontal, 10).padding(.vertical, 4)
-                                .background(Color.orange.opacity(0.15), in: Capsule())
-                        }
-                    }
-
-                    HStack(spacing: 16) {
-                        // Dropdown chọn Account
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Tài khoản trong App:").font(.caption.bold()).foregroundStyle(.secondary)
-                            if model.accounts.isEmpty {
-                                HStack(spacing: 6) {
-                                    Text("Chưa có account trong app").font(.caption).foregroundStyle(.orange)
-                                    Button("Thêm Account") { selectedTab = 1 }.buttonStyle(.bordered).controlSize(.small)
-                                }
-                            } else {
-                                Picker("", selection: Binding(
-                                    get: { model.pipelineConfig.selectedAccountId },
-                                    set: { newId in
-                                        model.selectAccountAndAutofill(newId)
-                                    }
-                                )) {
-                                    Text("-- Chọn Account --").tag("")
-                                    ForEach(model.accounts) { acc in
-                                        Text("👤 \(acc.name) (\(acc.username ?? "Session/OAuth"))").tag(acc.id)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-                                .labelsHidden()
-                                .frame(minWidth: 260)
-                            }
-                        }
-
-                        // Branch Selector
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Branch Pipeline:").font(.caption.bold()).foregroundStyle(.secondary)
-                            Picker("", selection: Binding(
-                                get: { model.pipelineConfig.branch },
-                                set: { newBranch in
-                                    model.pipelineConfig.branch = newBranch
-                                    model.savePipelineConfig(model.pipelineConfig)
-                                }
-                            )) {
-                                Text("devops (Chuẩn)").tag("devops")
-                                Text("main").tag("main")
-                                Text("scheduled").tag("scheduled")
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .frame(width: 140)
-                        }
-
-                        // Quick Auth Actions
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Xác thực nhanh:").font(.caption.bold()).foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                Button {
-                                    loginRequest = BitbucketLoginRequest()
-                                } label: {
-                                    Label("Đăng nhập Bitbucket", systemImage: "safari.fill")
-                                        .font(.caption.bold())
-                                }
-                                .buttonStyle(.borderedProminent)
-
-                                Button {
-                                    loginRequest = BitbucketLoginRequest(pasteFirst: true)
-                                } label: {
-                                    Label("Dán Cookie", systemImage: "doc.on.clipboard")
-                                        .font(.caption)
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-
-                        Spacer()
-
-                        // Action Buttons
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Thao tác").font(.caption.bold()).foregroundStyle(.secondary).opacity(0)
-                            HStack(spacing: 8) {
-                                Button {
-                                    Task { await model.testPipelineConnection(config: model.pipelineConfig) }
-                                } label: {
-                                    if model.pipelineTesting {
-                                        ProgressView().controlSize(.small)
-                                    } else {
-                                        Label("Kiểm tra kết nối", systemImage: "network")
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(model.pipelineTesting)
-
-                                Button {
-                                    draftPipelineConfig = model.pipelineConfig
-                                    draftTeamsConfig = model.teamsConfig
-                                    showingPipelineConfig = true
-                                } label: {
-                                    Label("Cấu hình nâng cao", systemImage: "gearshape")
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                    }
-
-                    // Tóm tắt trạng thái liên kết
-                    if !model.pipelineConfig.selectedAccountId.isEmpty,
-                       let acc = model.accounts.first(where: { $0.id == model.pipelineConfig.selectedAccountId }) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.seal.fill").foregroundStyle(AppPalette.mint)
-                            Text("Đang liên kết với: \(acc.name) · Tự động nạp Cookie & CSRF ngầm và lưu cố định (không thay đổi).")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
-
-                    if !model.pipelineStatusMessage.isEmpty {
-                        Text(model.pipelineStatusMessage)
-                            .font(.caption)
-                            .foregroundStyle(model.pipelineStatusMessage.contains("thất bại") || model.pipelineStatusMessage.contains("Thiếu") || model.pipelineStatusMessage.contains("Lỗi") ? .red : AppPalette.mint)
-                    }
-                    if !model.pipelineTestMessage.isEmpty {
-                        Text(model.pipelineTestMessage)
-                            .font(.caption)
-                            .foregroundStyle(model.pipelineTestMessage.contains("thành công") ? AppPalette.mint : .red)
-                    }
-                }
-                .padding(18)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14)
-                        .stroke(model.hasValidPipelineAuth() ? AppPalette.mint.opacity(0.4) : Color.orange.opacity(0.4), lineWidth: 1.5)
-                )
-
-                // Active feedback banner
-                if model.pipelineBusy {
-                    HStack(spacing: 12) {
-                        ProgressView().controlSize(.small)
-                        Text("Đang gửi yêu cầu kích hoạt pipeline lên Bitbucket...")
-                            .font(.subheadline.bold())
-                    }
-                    .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppPalette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                } else if let last = model.lastTriggeredLog {
-                    HStack(spacing: 14) {
-                        Image(systemName: last.status == "SUCCESS" ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(last.status == "SUCCESS" ? AppPalette.mint : .red)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(last.message).font(.subheadline.bold())
-                            if let num = last.buildNumber {
-                                Text("Build #\(num) · \(displayDate(last.timestamp))").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if let link = last.pipelineUrl, let url = URL(string: link) {
-                            Button {
-                                NSWorkspace.shared.open(url)
-                            } label: {
-                                Label("Xem Pipeline", systemImage: "safari")
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(14)
-                    .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 12))
-                }
-
-                // 4 Environment Cards in Grid
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 460), spacing: 20)], spacing: 20) {
-                    environmentCard(
-                        env: "dev",
-                        title: "Môi trường DEV",
-                        subtitle: "Phát triển & thử nghiệm nội bộ",
-                        clusterName: "msm-digifact-dev-ecs-cluster",
-                        accentColor: AppPalette.blue,
-                        icon: "hammer.fill"
-                    )
-
-                    environmentCard(
-                        env: "qc",
-                        title: "Môi trường QC",
-                        subtitle: "Kiểm thử chất lượng & QA",
-                        clusterName: "msm-digifact-qc-ecs-cluster",
-                        accentColor: Color.orange,
-                        icon: "checkmark.shield.fill"
-                    )
-
-                    environmentCard(
-                        env: "uat",
-                        title: "Môi trường UAT",
-                        subtitle: "Nghiệm thu tính năng",
-                        clusterName: "msm-digifact-uat-ecs-cluster",
-                        accentColor: Color(red: 0.6, green: 0.35, blue: 0.85),
-                        icon: "person.3.fill"
-                    )
-
-                    environmentCard(
-                        env: "demo",
-                        title: "Môi trường DEMO",
-                        subtitle: "Trình diễn đối tác & khách hàng",
-                        clusterName: "msm-digifact-demo-ecs-cluster",
-                        accentColor: AppPalette.mint,
-                        icon: "sparkles"
-                    )
-                }
-
-                // Live Activity & Terminal Output
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label("Nhật ký thực thi (Live Console)", systemImage: "terminal.fill")
-                            .font(.headline.bold())
-                        Spacer()
-                        if !model.pipelineConsoleLogs.isEmpty {
-                            Button("Xóa nhật ký") {
-                                model.pipelineConsoleLogs.removeAll()
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if model.pipelineConsoleLogs.isEmpty {
-                                Text("Chưa có lệnh nào được gửi. Bấm BẬT SERVER hoặc TẮT SERVER để xem diễn biến tại đây.")
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ForEach(model.pipelineConsoleLogs, id: \.self) { line in
-                                    Text(line)
-                                        .font(.system(.caption, design: .monospaced))
-                                        .foregroundStyle(line.contains("❌") ? .red : line.contains("✅") || line.contains("🎉") ? AppPalette.mint : .primary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                        }
-                        .padding(12)
-                    }
-                    .frame(height: 120)
-                    .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 1))
-                }
-                .padding(18)
-                .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-
-                // Recent pipeline triggers history table
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Lịch sử kích hoạt Pipeline").font(.title2.bold())
-                            Text("Các lượt gửi lệnh bật/tắt và restart từ máy này").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if !model.pipelineLogs.isEmpty {
-                            Button("Xóa lịch sử") {
-                                model.clearPipelineLogs()
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if model.pipelineLogs.isEmpty {
-                        HStack(spacing: 14) {
-                            Image(systemName: "server.rack").font(.title2).foregroundStyle(AppPalette.blue)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Chưa có lượt kích hoạt nào").font(.headline)
-                                Text("Khi bạn bật hoặc tắt server, lịch sử và link xem pipeline trên Bitbucket sẽ hiển thị tại đây.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(20)
-                        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-                    } else {
-                        VStack(spacing: 8) {
-                            ForEach(model.pipelineLogs) { log in
-                                pipelineLogItemView(log)
-                            }
-                        }
-                    }
-                }
-                .padding(.top, 10)
-            }
-            .padding(28)
-        }
-        .alert(
-            serverActionToConfirm?.title ?? "Xác nhận thao tác Server",
-            isPresented: Binding(
-                get: { serverActionToConfirm != nil },
-                set: { if !$0 { serverActionToConfirm = nil } }
-            ),
-            presenting: serverActionToConfirm
-        ) { action in
-            Button(action.title, role: action.action == "stop" ? .destructive : nil) {
-                Task {
-                    if action.action == "start" || action.action == "stop" {
-                        await model.triggerEnvironmentPipeline(env: action.env, action: action.action, services: action.services)
-                    } else if action.action == "restart-all" {
-                        await model.triggerRestartAllServices(env: action.env)
-                    } else if action.action == "restart-service", let sName = action.serviceName {
-                        await model.triggerRestartOneService(env: action.env, service: sName)
-                    }
-                }
-                serverActionToConfirm = nil
-            }
-            Button("Hủy", role: .cancel) { serverActionToConfirm = nil }
-        } message: { action in
-            Text(action.message)
-        }
-        .alert("Chưa thiết lập xác thực Bitbucket", isPresented: $missingCredentialAlert) {
-            Button("Đăng nhập Bitbucket trong App") {
-                loginRequest = BitbucketLoginRequest()
-            }
-            Button("Dán từ Clipboard") {
-                loginRequest = BitbucketLoginRequest(pasteFirst: true)
-            }
-            Button("Đóng", role: .cancel) {}
-        } message: {
-            Text("Tài khoản chưa có Cookie phiên làm việc hoặc Token! Vui lòng bấm 'Đăng nhập Bitbucket trong App' hoặc 'Dán từ Clipboard' để nạp xác thực trước khi Bật/Tắt Server.")
-        }
-        .sheet(item: $loginRequest) { request in
-            BitbucketLoginSheet(network: model.bitbucketLoginSession, destinations: sessionDestinations,
-                                initial: request.destination ?? defaultSessionDestination, pasteFirst: request.pasteFirst) { session, identity, destination in
-                await model.saveBitbucketSession(session, identity: identity, to: destination, forPipeline: request.forPipeline)
-            }
-        }
-        .alert(
-            model.executionAlertResult?.title ?? "Kết quả Pipeline",
-            isPresented: Binding(
-                get: { model.executionAlertResult != nil },
-                set: { if !$0 { model.executionAlertResult = nil } }
-            ),
-            presenting: model.executionAlertResult
-        ) { result in
-            if let link = result.url, let url = URL(string: link) {
-                Button("Mở xem trên Bitbucket") {
-                    NSWorkspace.shared.open(url)
-                    model.executionAlertResult = nil
-                }
-            }
-            Button("Đóng", role: .cancel) {
-                model.executionAlertResult = nil
-            }
-        } message: { result in
-            Text(result.message)
-        }
-    }
-
-    @ViewBuilder
-    private func environmentCard(
-        env: String,
-        title: String,
-        subtitle: String,
-        clusterName: String,
-        accentColor: Color,
-        icon: String
-    ) -> some View {
-        let scopeBinding = Binding<String>(
-            get: { selectedEnvScopes[env] ?? "All" },
-            set: { selectedEnvScopes[env] = $0 }
-        )
-        let restartServiceBinding = Binding<String>(
-            get: { selectedEnvRestartService[env] ?? "core-fe" },
-            set: { selectedEnvRestartService[env] = $0 }
-        )
-        let currentScope = selectedEnvScopes[env] ?? "All"
-
-        VStack(alignment: .leading, spacing: 16) {
-            // Header
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.title2)
-                    .foregroundStyle(accentColor)
-                    .frame(width: 44, height: 44)
-                    .background(accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(title).font(.title3.bold())
-                        Text(env.uppercased())
-                            .font(.caption2.bold())
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(accentColor.opacity(0.18), in: Capsule())
-                            .foregroundStyle(accentColor)
-                    }
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-
-            // Cluster info tag
-            HStack(spacing: 6) {
-                Image(systemName: "cpu")
-                    .font(.caption2).foregroundStyle(.secondary)
-                Text(clusterName)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
-
-            // Scope Selector
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Phạm vi thao tác (Services):").font(.caption.bold()).foregroundStyle(.secondary)
-                Picker("Phạm vi", selection: scopeBinding) {
-                    Text("Tất cả dịch vụ (All)").tag("All")
-                    Text("Chỉ Database").tag("Database")
-                }
-                .pickerStyle(.segmented)
-            }
-
-            // Main Actions (START / STOP)
-            HStack(spacing: 12) {
-                // START Button
-                Button {
-                    if !model.hasValidPipelineAuth() {
-                        missingCredentialAlert = true
-                    } else {
-                        Task {
-                            await model.triggerEnvironmentPipeline(env: env, action: "start", services: currentScope)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "play.fill")
-                        Text("BẬT SERVER")
-                            .font(.subheadline.bold())
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(AppPalette.mint, in: RoundedRectangle(cornerRadius: 10))
-                    .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-                .disabled(model.pipelineBusy)
-
-                // STOP Button
-                Button {
-                    if !model.hasValidPipelineAuth() {
-                        missingCredentialAlert = true
-                    } else {
-                        serverActionToConfirm = ServerActionConfirmation(
-                            env: env,
-                            action: "stop",
-                            services: currentScope,
-                            serviceName: nil,
-                            title: "Tắt server \(env.uppercased())",
-                            message: "Bạn có chắc chắn muốn TẮT \(currentScope == "All" ? "tất cả dịch vụ" : "Database") trên môi trường \(env.uppercased()) (\(clusterName)) không?"
-                        )
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "stop.fill")
-                        Text("TẮT SERVER")
-                            .font(.subheadline.bold())
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color.red.opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
-                    .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-                .disabled(model.pipelineBusy)
-            }
-
-            Divider()
-
-            // Advanced Service Operations (Restart)
-            VStack(alignment: .leading, spacing: 10) {
-                Text("KHỞI ĐỘNG LẠI (RESTART)").font(.caption2.bold()).tracking(1.1).foregroundStyle(.secondary)
-
-                HStack(spacing: 10) {
-                    Button {
-                        if !model.hasValidPipelineAuth() {
-                            missingCredentialAlert = true
-                        } else {
-                            serverActionToConfirm = ServerActionConfirmation(
-                                env: env,
-                                action: "restart-all",
-                                services: "All",
-                                serviceName: nil,
-                                title: "Restart tất cả services \(env.uppercased())",
-                                message: "Khởi động lại toàn bộ ECS services trên môi trường \(env.uppercased())?"
-                            )
-                        }
-                    } label: {
-                        Label("Restart tất cả", systemImage: "arrow.clockwise")
-                            .font(.caption.bold())
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(model.pipelineBusy)
-
-                    Spacer()
-                }
-
-                HStack(spacing: 8) {
-                    Picker("", selection: restartServiceBinding) {
-                        ForEach(kAvailableServices, id: \.self) { sName in
-                            Text(sName).tag(sName)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-
-                    Button {
-                        if !model.hasValidPipelineAuth() {
-                            missingCredentialAlert = true
-                        } else {
-                            let targetService = selectedEnvRestartService[env] ?? "core-fe"
-                            serverActionToConfirm = ServerActionConfirmation(
-                                env: env,
-                                action: "restart-service",
-                                services: targetService,
-                                serviceName: targetService,
-                                title: "Restart \(targetService)",
-                                message: "Khởi động lại dịch vụ \(targetService) trên môi trường \(env.uppercased())?"
-                            )
-                        }
-                    } label: {
-                        Text("Restart Service")
-                            .font(.caption.bold())
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(model.pipelineBusy)
-                }
-            }
-        }
-        .padding(20)
-        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(accentColor.opacity(0.2), lineWidth: 1)
-        )
-    }
-
-    private func pipelineLogItemView(_ log: PipelineTriggerLog) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: log.status == "SUCCESS" ? "checkmark.circle.fill" : log.status == "FAILED" ? "xmark.circle.fill" : "clock.fill")
-                .foregroundStyle(log.status == "SUCCESS" ? AppPalette.mint : log.status == "FAILED" ? .red : .orange)
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(log.env.uppercased())
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(envColor(log.env).opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
-                        .foregroundStyle(envColor(log.env))
-
-                    Text(actionDisplayTitle(log.action))
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(actionColor(log.action).opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
-                        .foregroundStyle(actionColor(log.action))
-
-                    Text(log.services).font(.caption.bold())
-
-                    if let num = log.buildNumber {
-                        Text("#\(num)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                    }
-                }
-                Text(log.message).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-
-            Spacer()
-
-            Text(displayDate(log.timestamp)).font(.caption2).foregroundStyle(.secondary)
-
-            if let link = log.pipelineUrl, let url = URL(string: link) {
-                Button {
-                    NSWorkspace.shared.open(url)
-                } label: {
-                    Image(systemName: "arrow.up.right.square")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(AppPalette.blue)
-            }
-        }
-        .padding(12)
-        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func envColor(_ env: String) -> Color {
-        switch env.lowercased() {
-        case "dev": return AppPalette.blue
-        case "qc": return Color.orange
-        case "uat": return Color(red: 0.6, green: 0.35, blue: 0.85)
-        case "demo": return AppPalette.mint
-        default: return .secondary
-        }
-    }
-
-    private func actionDisplayTitle(_ action: String) -> String {
-        switch action {
-        case "start": return "BẬT"
-        case "stop": return "TẮT"
-        case "restart-all": return "RESTART ALL"
-        case "restart-service": return "RESTART 1 SVC"
-        default: return action.uppercased()
-        }
-    }
-
-    private func actionColor(_ action: String) -> Color {
-        switch action {
-        case "start": return AppPalette.mint
-        case "stop": return .red
-        case "restart-all": return AppPalette.blue
-        case "restart-service": return Color(red: 0.6, green: 0.35, blue: 0.85)
-        default: return .secondary
-        }
-    }
-
-    private var pipelineConfigSheet: some View {
-        VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Cấu hình Bitbucket Pipelines").font(.headline.bold())
-                    Text("Thiết lập Repository và phương thức xác thực để kích hoạt pipeline bật/tắt server.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    showingPipelineConfig = false
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
-                }.buttonStyle(.plain)
-            }
-            .padding(.horizontal, 24).padding(.vertical, 16)
-            .background(AppPalette.surface)
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    // Repo & Branch
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("THÔNG TIN REPOSITORY").font(.caption.bold()).tracking(1.2).foregroundStyle(AppPalette.blue)
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Repository Slug (workspace/repo)").font(.caption).foregroundStyle(.secondary)
-                                TextField("msm-software/digifact-utilities", text: $draftPipelineConfig.repository)
-                                    .textFieldStyle(.roundedBorder)
-                            }
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Branch").font(.caption).foregroundStyle(.secondary)
-                                TextField("main", text: $draftPipelineConfig.branch)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 140)
-                            }
-                        }
-                    }
-                    .padding(16)
-                    .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 12))
-
-                    // Auth Type
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("XÁC THỰC BITBUCKET").font(.caption.bold()).tracking(1.2).foregroundStyle(AppPalette.blue)
-                        Picker("Phương thức xác thực", selection: $draftPipelineConfig.authType) {
-                            Text("Session Cookie & CSRF").tag("session")
-                            Text("App Password / Token").tag("token")
-                            Text("Dùng Account trong app").tag("account")
-                        }
-                        .pickerStyle(.segmented)
-
-                        if draftPipelineConfig.authType == "session" {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Label("Sử dụng thông tin phiên làm việc từ trình duyệt (như trong cURL / Network tab)", systemImage: "info.circle")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("CSRF Token (x-csrftoken)").font(.caption).foregroundStyle(.secondary)
-                                    TextField("", text: $draftPipelineConfig.csrfToken)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(.body, design: .monospaced))
-                                }
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Session Cookie").font(.caption).foregroundStyle(.secondary)
-                                    SecureField("bb_session=...; cloud.session.token=...", text: $draftPipelineConfig.cookie)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(.body, design: .monospaced))
-                                }
-                            }
-                        } else if draftPipelineConfig.authType == "token" {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Label("Tạo App Password trên Bitbucket Settings > Personal Bitbucket settings > App passwords với quyền Pipelines: Write", systemImage: "key.fill")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Atlassian Username").font(.caption).foregroundStyle(.secondary)
-                                    TextField("username", text: $draftPipelineConfig.username)
-                                        .textFieldStyle(.roundedBorder)
-                                }
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("App Password / Access Token").font(.caption).foregroundStyle(.secondary)
-                                    SecureField("App Password hoặc Bearer Token", text: $draftPipelineConfig.token)
-                                        .textFieldStyle(.roundedBorder)
-                                }
-                            }
-                        } else {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Chọn Bitbucket Account đã kết nối").font(.caption).foregroundStyle(.secondary)
-                                Picker("Account", selection: $draftPipelineConfig.selectedAccountId) {
-                                    Text("-- Chọn Account --").tag("")
-                                    ForEach(model.accounts) { acc in
-                                        Text("\(acc.name) (\(acc.username ?? "Token"))").tag(acc.id)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-                            }
-                        }
-                    }
-                    .padding(16)
-                    .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 12))
-
-                    // Test result message
-                    if !model.pipelineTestMessage.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: model.pipelineTestMessage.contains("thành công") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .foregroundStyle(model.pipelineTestMessage.contains("thành công") ? AppPalette.mint : .red)
-                            Text(model.pipelineTestMessage)
-                                .font(.caption).foregroundStyle(.primary)
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10))
-                    }
-                }
-                .padding(24)
-            }
-
-            Divider()
-            HStack(spacing: 12) {
-                Button {
-                    Task { await model.testPipelineConnection(config: model.resolvingAccountCredentials(draftPipelineConfig)) }
-                } label: {
-                    if model.pipelineTesting {
-                        ProgressView().controlSize(.small)
-                        Text("Đang kiểm tra...")
-                    } else {
-                        Label("Kiểm tra kết nối", systemImage: "network")
-                    }
-                }
-                .disabled(model.pipelineTesting)
-
-                Spacer()
-
-                Button("Hủy") {
-                    showingPipelineConfig = false
-                }
-
-                Button("Lưu cấu hình") {
-                    model.applyPipelineDraft(draftPipelineConfig)
-                    showingPipelineConfig = false
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding(.horizontal, 24).padding(.vertical, 14)
-            .background(AppPalette.surface)
-        }
-        .frame(width: 580, height: 500)
-    }
-
-    private func displayDate(_ value: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value) else { return value }
-        return date.formatted(date: .abbreviated, time: .standard)
-    }
-}
-
-@main struct BitbucketPRApproverApp: App {
-    var body: some Scene { WindowGroup { AppView() } }
+    return date.formatted(Date.FormatStyle(date: .abbreviated, time: .standard, locale: Locale(identifier: "vi_VN")))
 }
