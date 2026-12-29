@@ -1,116 +1,167 @@
-# Bitbucket PR Approver (Local Lightweight)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="macos-app/Assets/screenshots/overview-dark.png">
+    <img src="macos-app/Assets/screenshots/overview.png" alt="GitPulse overview page" width="900">
+  </picture>
+</p>
 
-Ứng dụng web local siêu nhẹ, siêu nhanh để tự động approve Bitbucket Pull Requests qua mạng nội bộ / VPN hoặc IP Whitelist, hỗ trợ đầy đủ bộ lọc tác giả, repository, branch, và background scheduler.
+# GitPulse
 
----
+**Approve Bitbucket pull requests automatically, from a Mac that can reach your repositories.**
 
-## Tính Năng Nổi Bật
+GitPulse is a native macOS app with a small self-hosted server. You describe which pull requests are safe to approve; a background Worker on your Mac checks them on a schedule and approves the ones that match. Because the Worker uses your Mac's own network, it works with Bitbucket workspaces that only accept a VPN or an allowlisted IP.
 
-- ⚡ **Siêu nhẹ & Tốc độ cao**: Node.js + Fastify backend (< 40MB RAM, khởi động < 400ms) kết hợp giao diện React + Vite + Tailwind CSS load tức thì.
-- 🛡️ **Kế thừa VPN / IP Whitelist**: Chạy trực tiếp trên máy trạm cá nhân, tự động tận dụng VPN nội bộ (Cisco AnyConnect, FortiClient, WireGuard...) mà không cần mở port firewall hay cấu hình reverse proxy phức tạp.
-- 🔄 **Hỗ trợ Bitbucket Đa Nền Tảng**:
-  - Bitbucket Server / Data Center (REST API v1.0)
-  - Bitbucket Cloud (REST API v2.0)
-- 🔐 **Bảo Mật Cấp Cao**: Mã hoá Token lưu trữ bằng thuật toán **AES-256-GCM** với master key phân quyền `0600`. Token thô không bao giờ lộ ra ngoài API responses hoặc file log.
-- 🎯 **Engine Lọc Pull Request Thông Minh**:
-  - Repository whitelist & wildcard (`CORE/*`, `DIGI/frontend-*`).
-  - Author whitelist, blacklist và cơ chế tự loại bỏ tác giả chính mình (`excludeSelf`).
-  - Source branch & Target branch pattern matching (glob & regex).
-  - Bỏ qua PR Draft và PR có xung đột merge (`conflicts`).
-- ⏱️ **Background Scheduler & Idempotency**:
-  - Chạy background định kỳ độc lập cho từng job.
-  - Chế độ **Dry-Run (Simulate)** kiểm tra và ghi log trước khi bật approve thật.
-  - Cache chống approve trùng lặp và throttle bảo vệ rate limit của máy chủ Bitbucket.
-- 📡 **Real-time Live Stream**: Cập nhật logs và trạng thái duyệt qua Server-Sent Events (SSE).
+[**Download for macOS**](https://github.com/HungNguyen0731/bit-auto-approve/releases/latest) · [**User guide**](macos-app/README.md) · [Host the server](#host-the-server) · [Development](#development)
 
----
+> The app's interface is in Vietnamese. The user guide gives every label with its English meaning.
 
-## Cấu Trúc Dự Án
+## What it does
 
+- **Approves pull requests by rule.** Filter by repository, branch, author and title. A pull request is approved only when its source commit has a successful pipeline or deployment.
+- **Merges when you ask it to.** Optional, and limited to the target branches you list.
+- **Starts safely.** New jobs begin in Dry Run, which reports what would be approved without touching Bitbucket.
+- **Works behind a VPN.** Requests to Bitbucket come from your Mac, not from the server.
+- **Keeps Bitbucket signed in.** Sign in once inside the app. Expired sessions reconnect in the background when Bitbucket allows it.
+- **Moves deployments along.** The queue starts the next waiting pipeline step for pull requests you review, one at a time.
+- **Brings the rest together.** Watch builds, start or stop environments, use Git, post to Microsoft Teams and link Jira tasks.
+
+<table>
+  <tr>
+    <td width="50%"><img src="macos-app/Assets/screenshots/jobs.png" alt="Approval jobs with their schedule and last result"></td>
+    <td width="50%"><img src="macos-app/Assets/screenshots/pull-requests.png" alt="Pull requests that still need attention"></td>
+  </tr>
+  <tr>
+    <td align="center">Approval jobs</td>
+    <td align="center">Unfinished pull requests</td>
+  </tr>
+</table>
+
+<sub>Screenshots use sample data.</sub>
+
+## Quick start
+
+You need an Apple silicon Mac with macOS 15 or later, and the HTTPS address and owner password of a GitPulse server. If nobody has set one up yet, [host the server](#host-the-server) first.
+
+1. Download `Bitbucket-PR-Approver-<version>-macOS.zip` from the [latest release](https://github.com/HungNguyen0731/bit-auto-approve/releases/latest) and extract all of it.
+2. Run `install-gitpulse.command`. It installs `/Applications/GitPulse.app`.
+3. Open GitPulse, expand **Nâng cao** (Advanced) to set your server address, and sign in with the owner password.
+4. In **Cài đặt** (Settings), sign in to Bitbucket and pair the Worker on this Mac.
+5. In **Tự động duyệt** (Auto-approve), create a job, run it in Dry Run, check the result, then turn Dry Run off.
+
+The [user guide](macos-app/README.md) covers each step, every page and common problems.
+
+> Releases are ad-hoc signed and not notarized by Apple, so macOS may ask you to confirm the first launch. Only open a copy downloaded from this repository's releases, and do not disable Gatekeeper.
+
+## How it works
+
+```mermaid
+flowchart LR
+    App["GitPulse app<br/>(your Mac)"] -->|HTTPS| Server["Control Plane<br/>accounts, jobs, schedule, logs"]
+    Worker["Worker<br/>(background, your Mac)"] -->|claims jobs, sends results| Server
+    Worker -->|"your VPN or allowlisted IP"| Bitbucket["Bitbucket Cloud"]
+    App -->|sign-in, builds, pipelines| Bitbucket
 ```
-bitbucket-pr-approver/
-├── ARCHITECTURE.md          # Đặc tả kiến trúc tổng thể hệ thống
-├── README.md                # Tài liệu hướng dẫn & tổng quan dự án
-├── docs/
-│   ├── bitbucket-api.md     # Đặc tả tích hợp Bitbucket Server v1.0 & Cloud v2.0
-│   ├── security-model.md    # Mô hình bảo mật, mã hóa AES-256-GCM & VPN routing
-│   ├── job-schema.md        # Schema cấu hình Job & Rule Filtering Engine
-│   └── api-contracts.md     # Đặc tả chi tiết REST API & Server-Sent Events (SSE)
-├── shared/                  # Shared TypeScript types, schemas & constants
-│   ├── package.json
-│   └── src/
-│       ├── types.ts         # Toàn bộ interface cho Bitbucket, Jobs, Rules, Logs
-│       ├── constants.ts     # Các hằng số mặc định, port, error codes
-│       ├── schemas.ts       # JSON Schema validation
-│       └── index.ts
-├── backend/                 # Node.js + Fastify server (t2, t3)
-└── frontend/                # React + Vite + Tailwind CSS dashboard (t4)
+
+| Folder | Contents |
+| --- | --- |
+| [`macos-app/`](macos-app) | The SwiftUI app, installer and release packages |
+| [`backend/`](backend) | The Control Plane: Fastify API, scheduler and encrypted storage |
+| [`worker/`](worker) | The macOS Worker that calls Bitbucket |
+| [`frontend/`](frontend) | A web dashboard served by the Control Plane |
+| [`shared/`](shared) | Types and constants used by the packages above |
+
+## Host the server
+
+The Control Plane runs as one Docker container. It stores jobs, accounts and logs; it does not need access to your VPN.
+
+### With Coolify
+
+1. Create a **Docker Compose** application from this repository and set the service port to `3100`.
+2. Attach a public domain with a valid HTTPS certificate.
+3. Set the environment variables below, then deploy.
+4. Check that `https://<your-domain>/api/health` reports `"status":"OK"`.
+
+### With Docker Compose
+
+```bash
+cp .env.example .env    # then replace the example values
+docker compose up --build -d
 ```
 
----
+Put an HTTPS reverse proxy in front of port `3100`. The app only accepts plain HTTP on localhost.
 
-## Hướng Dẫn Cho Các Thành Viên Đội Ngũ (Team Handoff)
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `CONTROL_PLANE_ORIGIN` | Yes | The exact public address, for example `https://approver.example.com` |
+| `CONTROL_PLANE_OWNER_PASSWORD` | Yes | The password used to sign in to GitPulse. Use a long, unique one |
+| `BITBUCKET_OAUTH_CLIENT_ID` | No | Enables Bitbucket OAuth accounts |
+| `BITBUCKET_OAUTH_CLIENT_SECRET` | No | Secret of the same OAuth consumer |
+| `APP_PORT` | No | Port published by Docker Compose. Default `3100` |
 
-### Cho `backend_dev` (Tasks `t2` & `t3`):
-- Tham khảo `shared/src/types.ts` và `docs/bitbucket-api.md` để triển khai `BitbucketClient` (`BitbucketServerClient` & `BitbucketCloudClient`).
-- Triển khai AES-256-GCM theo đặc tả trong `docs/security-model.md`.
-- Hiện thực `RuleFilteringEngine` theo checklist trong `docs/job-schema.md`.
-- Đảm bảo các route REST API và SSE tuân thủ đúng hợp đồng tại `docs/api-contracts.md`.
+**Back up the `bitbucket-approver-data` volume.** It holds your configuration and the key that decrypts it; one is useless without the other.
 
-### Cho `frontend_dev` (Task `t4`):
-- Sử dụng trực tiếp types từ `shared/src/types.ts`.
-- Giao diện Dashboard kết nối tới REST endpoints và SSE stream (`/api/events`) theo `docs/api-contracts.md`.
-- Xây dựng:
-  1. Card kết nối Bitbucket (URL, Server Type, Token/App Password, nút Test connection hiển thị Avatar & Display Name).
-  2. Form quản lý Job với các filter inputs (Repo, Author Whitelist, Target Branch, Dry-Run toggle).
-  3. Bảng Realtime Action Log & Stats Counter.
+<details>
+<summary><strong>Set up Bitbucket OAuth (optional)</strong></summary>
 
-### Cho `tester` (Task `t5`):
-- Tham khảo mục 11 trong `ARCHITECTURE.md` và các test case trong `docs/job-schema.md` để kiểm thử toàn diện.
+1. In your Bitbucket workspace settings, create an OAuth consumer.
+2. Set its callback URL to exactly `https://<your-domain>/api/accounts/oauth/callback`, without a trailing slash.
+3. Grant account read, repository read and pull request read/write, plus pipeline or build status access if your rules need it.
+4. Set the client ID and secret on the server and redeploy.
 
----
+OAuth does not bypass a VPN requirement, IP allowlist, rate limit or repository permission.
 
-## Local Worker cho VPN / IP Allowlist
+</details>
 
-### Run thủ công với token riêng
+## Security
 
-Trong **Jobs**, bấm **Select job & run** (hoặc **Run Now** trên một job), chọn job và nhập Bitbucket token. Username chỉ cần cho Basic auth; bỏ trống để dùng Bearer. Với job **Local Worker**, trình duyệt mã hóa token bằng public key của Worker trước khi gửi, Worker giải mã chỉ cho execution này và không ghi đè token lịch trong Keychain. Với job **Server**, token gửi tới backend cho đúng lượt chạy; chỉ dùng trên HTTPS hoặc localhost. Worker cần đang kết nối để nhận job, và Mac vẫn cần VPN/IP allowlist nếu Bitbucket yêu cầu.
+- The owner password gives full access to every account, job and log on the server. There are no separate users or roles yet.
+- Bitbucket credentials are encrypted at rest on the server with AES-256-GCM. A Worker receives a credential encrypted for that Worker and that run.
+- The app keeps its own copy of credentials on your Mac, encrypted with a key tied to that Mac and user.
+- A Bitbucket session cookie can do anything the signed-in person can. Never paste one into an issue, chat or log.
+- Production servers require HTTPS. Do not skip certificate checks to work around a connection problem.
 
-**Remember on this browser** là tùy chọn và lưu token dạng đọc được trong `localStorage` của trình duyệt đó; không bật trên máy dùng chung. Bỏ chọn để xóa bản lưu. Lượt chạy theo lịch tiếp tục dùng token cấu hình/Keychain riêng; token của nút Run không cấp cho lịch. Owner session, danh sách job và log hiện vẫn dùng chung, chưa tách tài khoản hay quyền truy cập theo người dùng.
+Found a vulnerability? Please contact the maintainer privately instead of opening a public issue with the details.
 
-- `local`: backend hiện tại chạy job trực tiếp; mọi job cũ mặc định giữ chế độ này.
-- `worker`: Control Plane chỉ lập lịch và lưu tối đa 300 log mới nhất, Local Worker trên macOS gọi Bitbucket qua VPN của máy người dùng.
+## Development
 
-Trong tab **Local Workers**, cách khuyến nghị khi Control Plane chạy trên chính máy Mac là **Run in Terminal**. Backend local ghi Node runtime, Worker bundle và Keychain helper vào `~/Library/Application Support/BitbucketPRWorker/terminal-launcher`, rồi mở Terminal để pair và chạy Worker; không download, không cài package, không cần Node/npm hay quyền admin. Đóng Terminal sẽ dừng Worker; bấm **Run in Terminal** lần sau sẽ dùng pairing/Keychain hiện có.
+You need Node.js 24. Building the app also needs an Apple silicon Mac with Xcode Command Line Tools.
 
-Installer `.pkg` vẫn là lựa chọn thay thế cho LaunchAgent chạy sau đăng nhập: tải installer, cài một lần, bấm **Pair installed package**, rồi chọn **Use saved local token** nếu cần. Dù chạy bằng Terminal hay LaunchAgent, Worker heartbeat mỗi 10 giây, tự `PAUSED_VPN` sau hai probe lỗi và tự `RESUMED` sau hai probe thành công. Chu kỳ bị lỡ không chạy dồn.
+**Server and web dashboard**
 
-Development package hiện chưa ký/notarize nên Gatekeeper có thể chặn. **Run in Terminal** tránh quarantine vì launcher được backend localhost tạo trực tiếp; endpoint này bị từ chối khi Control Plane không chạy trên loopback. Production cần HTTPS, `CONTROL_PLANE_OWNER_PASSWORD`, Apple Developer ID certificates và signed update manifest.
+```bash
+npm --prefix shared ci && npm --prefix shared run build
+npm --prefix backend ci
+npm --prefix frontend ci
 
----
+npm --prefix backend run dev     # API on http://127.0.0.1:3100
+npm --prefix frontend run dev    # dashboard on http://localhost:5173, in a second terminal
+```
 
-## Deploy Coolify (Control Plane)
+Without `CONTROL_PLANE_OWNER_PASSWORD`, a development server does not ask for a password. Keep it on localhost.
 
-`docker-compose.yml` deploys the dashboard and scheduler as a production control plane. It persists encrypted configuration, jobs, logs, worker records, and the encryption key in the named Docker volume `bitbucket-approver-data`.
+**macOS app**
 
-1. Create a **Docker Compose** application in Coolify from this repository and set its service port to `3100`.
-2. Attach a public HTTPS domain, then set `CONTROL_PLANE_ORIGIN` to that exact URL (for example `https://approver.example.com`).
-3. Add a strong `CONTROL_PLANE_OWNER_PASSWORD` in Coolify's environment variables. Do not commit it or place it in `.env.example`.
-4. Deploy. The health endpoint is `/api/health` and Coolify should report the container healthy.
-5. On every Mac that needs corporate-VPN access, run the one-time portable setup below (or install a signed package when available), pair the Worker, send its token through the encrypted worker envelope, and set jobs to **Local Worker** mode.
+```bash
+zsh macos-app/build.sh
+open "macos-app/dist/Bitbucket PR Approver.app"
+```
 
-The Coolify server does **not** inherit a developer's VPN. Do not leave approval jobs in `local` mode when Bitbucket is IP-allowlisted; that mode executes on the cloud server. The cloud container cannot open a user's Terminal by itself; the cloud **Run in Terminal** action needs the one-time Mac launcher below.
+**Tests**
 
-### Bitbucket OAuth for Mac accounts
+```bash
+npm --prefix backend test
+npm --prefix frontend test
+npm --prefix worker ci && npm --prefix worker test
+zsh macos-app/tests/run.sh
+```
 
-Create a Bitbucket Cloud OAuth consumer in the workspace settings and set its callback to exactly `https://YOUR_CONTROL_PLANE_ORIGIN/api/accounts/oauth/callback` (no trailing slash). Grant account read, repository read, pull-request read/write, and any build-status permissions required by your job rules. Set `BITBUCKET_OAUTH_CLIENT_ID` and `BITBUCKET_OAUTH_CLIENT_SECRET` in Coolify, keep `CONTROL_PLANE_ORIGIN` on the same public HTTPS origin, then redeploy. Never put the consumer secret in the Mac app or repository.
+<details>
+<summary><strong>Publish a new app version</strong></summary>
 
-In the Mac app, sign in as Owner, open **Accounts → Kết nối Bitbucket**, authorize in the browser, then select that account when creating a job. The server stores access/refresh tokens encrypted, refreshes before a Worker claim when needed, and sends only the access token encrypted for that Worker and execution. Existing manually entered token accounts remain available. If authorization is revoked, use **Kết nối lại**. OAuth does not bypass Bitbucket API rate limits, VPN/IP allowlists, or repository permissions; the Mac Worker still makes the PR requests.
+1. Raise `CFBundleShortVersionString` and `CFBundleVersion` in `macos-app/Info.plist`.
+2. Run `zsh macos-app/build-release.sh`. It writes the ZIP and `mac-app-update.json` to `macos-app/releases/`.
+3. Commit and push, then create a GitHub release tagged `v<version>` with **both** files attached.
 
-For a cloud Control Plane, **Run in Terminal** works after a one-time Mac setup. Open the Control Plane at its HTTPS domain, sign in, then use **Local Workers → Copy setup command** and review/paste it into Terminal on the Mac. It downloads the Worker bundle from that HTTPS Control Plane and a SHA-256-verified Node 24 runtime from nodejs.org; it builds the Keychain helper locally with Apple Command Line Tools (`xcode-select --install` if missing; installing those tools may prompt for administrator approval), and creates a user-owned AppleScript URL handler in `~/Applications` without a `.pkg`. The handler trusts only the Control Plane origin used during setup. Then click **Run in Terminal**, approve the browser's “Open Bitbucket PR Worker Portable” prompt, and leave Terminal open. Existing pairing and Keychain credentials are reused for subsequent runs; set jobs to **Local Worker** mode. The bootstrap route contains no credentials and does not grant pairing: the owner session/CSRF still creates a ten-minute pairing code, and the Bitbucket token is delivered through the existing encrypted Worker envelope. The local handler is ad-hoc signed (not Apple-notarized); inspect the command before running and do not disable Gatekeeper globally.
+Installed apps read the latest release through the server, which caches it for about 10 minutes.
 
-Run the setup from the Mac user's normal Terminal session, **never from a root shell or with `sudo`**. Otherwise `~/Applications` and the Worker Keychain would belong to root rather than to the browser user; the setup refuses root before downloading anything. If a root-shell attempt failed during Swift compilation, exit that shell and copy a fresh setup command from the website in the normal user's Terminal.
-
-Public HTTP/IP access cannot bootstrap or pair a Worker in production. Confirm the HTTPS domain has a valid certificate before running the setup command; do not add `curl -k` or bypass certificate verification. The old local-only **Run in Terminal** path remains available when the Control Plane itself runs on the Mac.
-
-For local Compose validation, copy `.env.example` to `.env`, replace the two values, then run `docker compose up --build`. Never reuse a production data volume as a local test volume.
+</details>
