@@ -87,6 +87,7 @@ extension AppView {
                     RowMenu(label: "Thao tác khác với \(job.name)") {
                         Button(job.enabled ? "Tạm dừng" : "Bật lại") { Task { await model.toggle(job) } }
                         Button("Sửa…") { edit(JobDraft(job)) }
+                        Button("Nhân bản…") { copy(job) }
                         Divider()
                         Button("Xóa…", role: .destructive) { jobToDelete = job }
                     }
@@ -173,6 +174,21 @@ extension AppView {
         showingJob = true
     }
 
+    /// Opens the filled form; nothing is created until it is saved. Paused and Dry Run, because two live jobs
+    /// with the same rules would work on the same pull requests.
+    func copy(_ job: Job) {
+        var draft = JobDraft(job)
+        draft.id = nil
+        draft.copiedFrom = job.name
+        draft.name = JobCopy.name(of: job.name, existing: model.jobs.map(\.name))
+        // Only this Mac's Worker can be chosen here.
+        draft.workerId = model.localWorkerId ?? ""
+        if !model.accounts.contains(where: { $0.id == draft.accountId }) { draft.accountId = "" }
+        draft.enabled = false
+        draft.dryRun = true
+        edit(draft)
+    }
+
     private func setUpOnThisMac(_ job: Job) {
         var draft = JobDraft(job)
         draft.workerId = model.localWorkerId ?? ""
@@ -186,7 +202,10 @@ extension AppView {
     var jobForm: some View {
         VStack(spacing: 0) {
             Form {
-                Section(draftJob.id == nil ? "Job mới" : "Sửa job") {
+                Section(draftJob.copiedFrom != nil ? "Nhân bản job" : draftJob.id == nil ? "Job mới" : "Sửa job") {
+                    if let original = draftJob.copiedFrom {
+                        formNote("Đã chép cài đặt từ “\(original)”. Bản sao đang tạm dừng và ở Dry Run; bật ở mục Lịch chạy khi bạn sẵn sàng.", .info)
+                    }
                     TextField("Tên job", text: $draftJob.name)
                     TextField("Mô tả", text: $draftJob.description, prompt: Text("Tùy chọn"))
                     Picker("Tài khoản Bitbucket", selection: $draftJob.accountId) {

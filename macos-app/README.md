@@ -116,7 +116,7 @@ Pull requests you created with GitPulse whose build failed, paused or is still r
 
 ### Tự động duyệt (Auto-approve)
 
-Your jobs, with their schedule and last result. **Chạy thật** means live; **Dry Run** means test only. Pause, edit or delete a job here.
+Your jobs, with their schedule and last result. **Chạy thật** means live; **Dry Run** means test only. Pause, edit, copy or delete a job here. **… → Nhân bản…** (Duplicate) opens a new job filled with the same settings; the copy starts paused and in Dry Run.
 
 ![Approval jobs](Assets/screenshots/jobs.png)
 

@@ -4438,6 +4438,8 @@ struct AccountDraft {
 
 struct JobDraft {
     var id: String?
+    /// Name of the job this one was copied from.
+    var copiedFrom: String?
     var name = ""
     var description = ""
     var workerId = ""

@@ -130,6 +130,10 @@ struct AppView: View {
     @AppStorage(AppAppearance.key) var appearance = AppAppearance.system
 
     var body: some View {
+        // The sheets below read these through this view. Unless its own body does too, a form first opens
+        // with the state from before it was filled: wrong title, and a save button that stays disabled.
+        let _ = (draftJob, draftAccount, draftPipelineConfig)
+        let _ = (jobError, accountError, jobSubmitting, accountSubmitting, ownerPassword)
         root
             .frame(minWidth: 940, minHeight: 620)
             .background(AppPalette.ground)
