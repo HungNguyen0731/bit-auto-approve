@@ -23,7 +23,7 @@ You need:
 
 1. Quit GitPulse if it is already running.
 2. Download the ZIP from the [latest release](https://github.com/HungNguyen0731/bit-auto-approve/releases/latest) and extract all of it.
-3. Run `install-gitpulse.command`, which sits next to the app. It checks the version and signature, then installs `/Applications/GitPulse.app`.
+3. Run `install-gitpulse.command`, which sits next to the app. It checks the version and signature, then installs `~/Applications/GitPulse.app`, the Applications folder in your home folder. No administrator is needed.
 4. Open GitPulse from Applications.
 
 The app is not notarized by Apple, so macOS may block the first launch. If you downloaded it from the release page above, open **System Settings → Privacy & Security** and choose **Open Anyway**. Do not turn Gatekeeper off.
@@ -94,11 +94,19 @@ A pull request is approved only if it matches every rule and its source commit h
 
 ## The pages
 
-Press <kbd>⌘K</kbd> to search pages and actions, <kbd>⌘1</kbd>–<kbd>⌘8</kbd> to switch pages, <kbd>⌘,</kbd> for Settings and <kbd>⌘R</kbd> to refresh.
+Press <kbd>⌘K</kbd> to search pages and actions, <kbd>⌘1</kbd>–<kbd>⌘9</kbd> to switch pages, <kbd>⌘,</kbd> for Settings and <kbd>⌘R</kbd> to refresh.
 
 ### Tổng quan (Overview)
 
 Shows whether the VPN, Worker and server are connected, what needs your attention first, and recent activity.
+
+### Nhánh vừa commit (Committed branches)
+
+GitPulse watches the repositories you added on the **Git** page. When you commit on a working branch of a Bitbucket repository, from GitPulse, a terminal or an editor, macOS shows a notification and the branch gets one row here. More commits on the same branch update that row; another branch gets its own.
+
+On the row, pick the destinations and press **Tạo PR** (Create PR). `dev`, `qc` and `uat` are ticked; `prod` is off until you tick it. GitPulse pushes the branch, adds the reviewers Bitbucket suggests, creates one pull request per destination and copies the links. The row then disappears; if a destination was refused, it stays with the reason so you can try again. A destination that already has an open pull request shows its number; click it to open the pull request. After a later commit the row comes back; press **Push** to send it to the open pull requests. The **…** menu changes the title and description, adds other destinations, or removes the row.
+
+Commits on `dev`, `qc`, `uat`, `prod`, `main`, `master` and `develop` are ignored. macOS asks for notification permission at the first commit; GitPulse has to be running to notify you.
 
 ### PR chưa xong (Unfinished pull requests)
 
@@ -149,7 +157,7 @@ The VPN controls work with FortiClient. With another VPN, connect it the way you
 
 1. Open **Cài đặt → Ứng dụng → Kiểm tra cập nhật** (Settings → App → Check for updates).
 2. Review the changes and install. You can pause and resume the download.
-3. GitPulse restarts from `/Applications/GitPulse.app`.
+3. GitPulse restarts from `~/Applications/GitPulse.app`, so no administrator is needed. If an older copy is still in `/Applications`, move it to the Trash. Pin the new copy to the Dock again if you had pinned the old one.
 
 Your settings, accounts and Worker pairing are kept. A new release can take about 10 minutes to appear.
 
@@ -165,7 +173,7 @@ Your settings, accounts and Worker pairing are kept. A new release can take abou
 | Worker shows **Cần nâng cấp** (Needs upgrade) | Choose **Nâng cấp** (Upgrade) |
 | A job approves nothing | Open the run and read the skip reason. Then check Dry Run, the filters and the commit's pipeline |
 | A run never ends | Restart the Worker, wait until it is running, then choose **Hủy lượt treo…** (Cancel stuck run) in Run history |
-| An update does not appear | Wait 10 minutes and check again, and make sure you opened the copy in Applications |
+| An update does not appear | Wait 10 minutes and check again, and make sure you opened the copy in `~/Applications` |
 
 Still stuck? [Open an issue](https://github.com/HungNguyen0731/bit-auto-approve/issues) with the app version, what you did and the message shown. Remove tokens, cookies and company names first; issues are public.
 
@@ -185,5 +193,5 @@ Still stuck? [Open an issue](https://github.com/HungNguyen0731/bit-auto-approve/
    launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/<file>
    ```
 
-4. Move `/Applications/GitPulse.app` to the Trash.
+4. Move `~/Applications/GitPulse.app` to the Trash, and `/Applications/GitPulse.app` if it is there.
 5. To remove saved data as well, move `~/Library/Application Support/GitPulse` and `~/Library/Application Support/BitbucketPRWorker` to the Trash. This deletes the saved sign-ins and the Worker pairing, and cannot be undone once the Trash is emptied. Copies may remain in your Keychain; search for `com.hungnv.bitbucket-pr` in Keychain Access to remove them.

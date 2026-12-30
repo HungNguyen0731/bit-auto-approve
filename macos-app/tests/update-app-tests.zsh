@@ -14,7 +14,11 @@ function bundle() { # path version marker
 function marker() { /bin/cat "$1/Contents/marker" 2>/dev/null; }
 function leftovers() { print -rl -- "$apps"/.gitpulse-*(N); }
 
-check 'only /Applications/GitPulse.app is a target' 'gp_update_target_allowed /Applications/GitPulse.app && ! gp_update_target_allowed "$HOME/Applications/GitPulse.app" && ! gp_update_target_allowed "/Applications/Bitbucket PR Approver.app"'
+check 'only the copy in the own Applications folder is a target' 'gp_update_target_allowed "$HOME/Applications/GitPulse.app" && ! gp_update_target_allowed /Applications/GitPulse.app && ! gp_update_target_allowed "$HOME/Applications/Bitbucket PR Approver.app"'
+check 'no home folder, no target' '! (HOME=""; gp_update_target_allowed "/Applications/GitPulse.app")'
+/bin/mkdir "$root/home"
+(HOME="$root/home"; gp_update_main --preflight "$HOME/Applications/GitPulse.app")
+check 'a missing own Applications folder is created' '[[ $? == 0 && -d "$root/home/Applications" ]]'
 
 apps="$root/apps"; target="$apps/GitPulse.app"; result="$root/support/update-result.txt"; dead=99999999
 /bin/mkdir -p "$apps"

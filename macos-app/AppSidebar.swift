@@ -67,7 +67,7 @@ struct AppSidebar: View {
             .contextMenu {
                 Button("Mở \(item.title)") { app.open(item) }
                 switch item {
-                case .unfinishedPRs, .runs, .overview:
+                case .commits, .unfinishedPRs, .runs, .overview:
                     Button("Mở và làm mới") { app.open(item); app.refreshPage(item) }.disabled(app.model.restoring || app.model.needsReauth)
                 case .jobs:
                     Button("Tạo job…") { app.open(.jobs); app.newJob() }.disabled(app.model.restoring)
@@ -82,6 +82,7 @@ struct AppSidebar: View {
 
     private func badge(for item: AppPage) -> Int {
         switch item {
+        case .commits: app.inbox.visible.count
         case .unfinishedPRs: app.model.unsuccessfulPRs.count
         case .queue: app.model.queueItems.count
         default: 0

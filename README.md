@@ -43,7 +43,7 @@ GitPulse is a native macOS app with a small self-hosted server. You describe whi
 You need an Apple silicon Mac with macOS 15 or later, and the HTTPS address and owner password of a GitPulse server. If nobody has set one up yet, [host the server](#host-the-server) first.
 
 1. Download `Bitbucket-PR-Approver-<version>-macOS.zip` from the [latest release](https://github.com/HungNguyen0731/bit-auto-approve/releases/latest) and extract all of it.
-2. Run `install-gitpulse.command`. It installs `/Applications/GitPulse.app`.
+2. Run `install-gitpulse.command`. It installs `~/Applications/GitPulse.app`; no administrator is needed.
 3. Open GitPulse, expand **Nâng cao** (Advanced) to set your server address, and sign in with the owner password.
 4. In **Cài đặt** (Settings), sign in to Bitbucket and pair the Worker on this Mac.
 5. In **Tự động duyệt** (Auto-approve), create a job, run it in Dry Run, check the result, then turn Dry Run off.

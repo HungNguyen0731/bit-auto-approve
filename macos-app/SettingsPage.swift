@@ -239,8 +239,8 @@ extension AppView {
                 InfoRow(label: "Đang chạy từ", value: Bundle.main.bundlePath)
                 InfoRow(label: "Server", value: model.server)
                 if Bundle.main.bundleURL.standardizedFileURL.path != AppModel.installLocation.path {
-                    InlineNotice(tone: .info, title: "Đây không phải bản trong Applications",
-                                 message: "Bản cập nhật luôn được cài vào \(AppModel.installLocation.path).")
+                    InlineNotice(tone: .info, title: "Bản cập nhật sẽ nằm ở thư mục khác",
+                                 message: "Bản mới được cài vào \(AppModel.installLocation.path), không cần quyền quản trị. Mở bản cũ này thì app tự chuyển sang bản mới.")
                         .padding(.top, Space.s)
                 }
             }

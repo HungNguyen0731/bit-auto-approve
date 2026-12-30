@@ -3,8 +3,9 @@
 
 function gp_error() { print -u2 -- "GitPulse: $*"; return 1; }
 
-# One copy only: updates always land where the user opens GitPulse from.
-function gp_update_target_allowed() { [[ "$1" == '/Applications/GitPulse.app' ]]; }
+# The person's own Applications folder: no administrator needed on any Mac.
+function gp_install_target() { print -r -- "$HOME/Applications/GitPulse.app"; }
+function gp_update_target_allowed() { [[ "$HOME" == /?* && "$1" == "$(gp_install_target)" ]]; }
 
 function gp_verify_signature() { /usr/bin/codesign --verify --deep --strict "$1"; }
 function gp_copy_bundle() { /usr/bin/ditto "$1" "$2"; }
@@ -24,6 +25,8 @@ function gp_validate_bundle() {
 
 function gp_preflight_target() {
   local target="$1" parent="${1:h}" probe
+  # A new account does not have this folder yet.
+  [[ -e "$parent" || -L "$parent" || "$target" != "$(gp_install_target)" ]] || /bin/mkdir -m 700 "$parent" || return 1
   [[ ! -L "$target" && ! -L "$parent" ]] || { gp_error 'Refusing symlink target or parent.'; return 1; }
   [[ ! -e "$target" || -d "$target" ]] || { gp_error 'Target is not an application directory.'; return 1; }
   [[ -d "$parent" && -w "$parent" && -x "$parent" && (! -e "$target" || -w "$target") ]] || {

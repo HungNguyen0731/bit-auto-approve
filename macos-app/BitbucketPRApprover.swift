@@ -1075,15 +1075,16 @@ struct GitManagerView: View {
     @State private var checkoutRemotePull = true
 
     // Create PR state (Direct Bitbucket API Creation)
-    @State private var prTargetBranch = "dev"
+    @State private var prTargets = PullRequestTargets.preselected
+    @State private var prTypedTargets = ""
+    @State private var prOpen: [String: OpenPullRequest] = [:]
+    @State private var prCreated: Set<String> = []
+    @State private var prFailures: [String: String] = [:]
     @State private var prTitle = ""
     @State private var prDescription = ""
     @State private var isCreatingPR = false
     @State private var prStatusMessage = ""
     @State private var prErrorMessage = ""
-    @State private var createdPRUrl: String? = nil
-    @State private var createdPRNumber: String? = nil
-    @State private var showingPRSuccessAlert = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -1142,16 +1143,6 @@ struct GitManagerView: View {
         }
         .sheet(item: $model.authErrorDetails) { authError in
             gitAuthSheet(authError).buttonStyle(.quiet).foregroundStyle(AppPalette.ink).background(AppPalette.canvas)
-        }
-        .alert("Đã tạo Pull Request thành công!", isPresented: $showingPRSuccessAlert) {
-            if let urlStr = createdPRUrl, let url = URL(string: urlStr) {
-                Button("Mở PR trên Bitbucket") {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-            Button("Đóng", role: .cancel) {}
-        } message: {
-            Text("Pull Request \(createdPRNumber ?? "") đã được tạo trực tiếp qua Bitbucket API thành công!\n\nĐường dẫn:\n\(createdPRUrl ?? "")\n\n(Đã tự động sao chép link vào Clipboard)")
         }
         .onAppear {
             if model.selectedPath != nil && !model.busy {
@@ -1531,36 +1522,36 @@ struct GitManagerView: View {
                     Menu {
                         Section("Tạo PR trực tiếp vào:") {
                             Button {
-                                executeCreatePR(targetBranch: "dev")
+                                createSinglePR(into: "dev")
                             } label: {
                                 Label("Tạo PR vào 'dev' (Development)", systemImage: "plus.circle.fill")
                             }
                             Button {
-                                executeCreatePR(targetBranch: "qc")
+                                createSinglePR(into: "qc")
                             } label: {
                                 Label("Tạo PR vào 'qc' (Testing/QA)", systemImage: "plus.circle.fill")
                             }
                             Button {
-                                executeCreatePR(targetBranch: "uat")
+                                createSinglePR(into: "uat")
                             } label: {
                                 Label("Tạo PR vào 'uat' (Staging/UAT)", systemImage: "plus.circle.fill")
                             }
                         }
                         Divider()
                         Button {
-                            openCreatePRDialog(defaultTarget: "dev")
+                            openCreatePRDialog()
                         } label: {
-                            Label("Tùy chỉnh tiêu đề & nhánh khác…", systemImage: "slider.horizontal.3")
+                            Label("Chọn nhiều nhánh & tiêu đề…", systemImage: "slider.horizontal.3")
                         }
                     } label: {
                         GitToolLabel(label: isCreatingPR ? "Đang tạo…" : "Tạo PR", icon: isCreatingPR ? "arrow.triangle.2.circlepath" : "arrow.triangle.pull", compact: compact)
                     } primaryAction: {
-                        openCreatePRDialog(defaultTarget: "dev")
+                        openCreatePRDialog()
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                     .disabled(model.selectedPath == nil || isCreatingPR)
-                    .help("Tạo Pull Request trực tiếp qua Bitbucket API vào dev, qc hoặc uat")
+                    .help("Tạo Pull Request vào dev, qc, uat, prod hoặc nhánh khác")
                 }
                 .padding(.vertical, 2)
             }
@@ -2154,6 +2145,7 @@ struct GitManagerView: View {
     private var createPRSheet: some View {
         let currentBranch = model.snapshot?.repository.branch ?? "main"
         let repoName = model.snapshot.map { URL(fileURLWithPath: $0.repository.path).lastPathComponent } ?? "Repository"
+        let pending = prPendingTargets
 
         return VStack(spacing: 0) {
             // Header
@@ -2167,7 +2159,7 @@ struct GitManagerView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Tạo Pull Request")
                         .font(.system(size: 14, weight: .bold))
-                    Text("Tạo PR trực tiếp từ nhánh '\(currentBranch)' vào dev, qc hoặc uat")
+                    Text("Từ nhánh '\(currentBranch)' vào các nhánh bạn chọn")
                         .font(.system(size: 12))
                         .foregroundStyle(AppPalette.inkMuted)
                 }
@@ -2189,7 +2181,7 @@ struct GitManagerView: View {
             Hairline()
 
             // Form Body
-            VStack(alignment: .leading, spacing: 14) {
+            ScrollView { VStack(alignment: .leading, spacing: 14) {
                 // Error banner if any
                 if !prErrorMessage.isEmpty {
                     HStack(alignment: .top, spacing: 8) {
@@ -2237,32 +2229,27 @@ struct GitManagerView: View {
 
                 // Target Branch Selection
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Nhánh đích")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AppPalette.inkMuted)
-                        Spacer()
-                        Text("Chọn nhanh:")
-                            .font(.system(size: 12))
-                            .foregroundStyle(AppPalette.inkMuted)
+                    Text("Nhánh đích (chọn một hoặc nhiều)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppPalette.inkMuted)
+
+                    HStack(spacing: 8) {
+                        prTargetPill("dev", subtitle: "Development")
+                        prTargetPill("qc", subtitle: "Testing / QA")
+                        prTargetPill("uat", subtitle: "Staging / UAT")
+                        prTargetPill("prod", subtitle: "Production")
                     }
 
-                    // 3 Quick Pill Buttons
                     HStack(spacing: 8) {
-                        prTargetPill(label: "dev", subtitle: "Development", target: "dev")
-                        prTargetPill(label: "qc", subtitle: "Testing / QA", target: "qc")
-                        prTargetPill(label: "uat", subtitle: "Staging / UAT", target: "uat")
-                    }
-
-                    // Custom Branch Input
-                    HStack(spacing: 8) {
-                        Text("Hoặc nhánh khác:")
+                        Text("Thêm nhánh khác:")
                             .font(.system(size: 12))
                             .foregroundStyle(AppPalette.inkMuted)
-                        TextInput(label: "Nhánh đích khác", prompt: "dev, qc, uat, main…", text: $prTargetBranch)
+                        TextInput(label: "Nhánh đích khác", prompt: "main, release/1.2…", text: $prTypedTargets)
                             .font(.system(size: 12, design: .monospaced))
                             .disabled(isCreatingPR)
                     }
+
+                    prResultRows
                 }
 
                 // Title Input
@@ -2384,9 +2371,7 @@ struct GitManagerView: View {
                     .background(AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control))
                 }
             }
-            .padding(18)
-
-            Spacer()
+            .padding(18) }
 
             Hairline()
 
@@ -2399,19 +2384,20 @@ struct GitManagerView: View {
                 .disabled(isCreatingPR)
 
                 Button {
-                    quickOpenPRWeb(target: prTargetBranch.trimmingCharacters(in: .whitespacesAndNewlines))
+                    quickOpenPRWeb(target: pending.first ?? "")
                 } label: {
                     Label("Mở trang web", systemImage: "arrow.up.right.square")
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 12))
                 .foregroundStyle(AppPalette.blue)
-                .disabled(isCreatingPR || prTargetBranch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(isCreatingPR || pending.isEmpty)
 
                 Spacer()
 
                 Button {
-                    executeCreatePR(targetBranch: prTargetBranch, title: prTitle, description: prDescription, reviewerUUIDs: selectedReviewerUUIDs)
+                    executeCreatePR(targets: pending, title: prTitle, description: prDescription,
+                                    reviewerUUIDs: isLoadingReviewers ? nil : selectedReviewerUUIDs)
                 } label: {
                     HStack(spacing: 6) {
                         if isCreatingPR {
@@ -2419,30 +2405,42 @@ struct GitManagerView: View {
                         } else {
                             Image(systemName: "plus.circle.fill")
                         }
-                        Text("Tạo PR vào '\(prTargetBranch)'")
+                        Text(pending.count > 1 ? "Tạo \(pending.count) PR" : pending.first.map { "Tạo PR vào '\($0)'" } ?? "Tạo PR")
                     }
                 }
                 .buttonStyle(.primaryAction)
                 .keyboardShortcut(.defaultAction)
-                .disabled(isCreatingPR || prTargetBranch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(isCreatingPR || pending.isEmpty)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
             .background(AppPalette.surface)
         }
-        .frame(minWidth: 500, minHeight: 520)
+        .frame(minWidth: 560, minHeight: 620)
     }
 
-    private func prTargetPill(label: String, subtitle: String, target: String) -> some View {
-        let isSelected = prTargetBranch == target
+    /// Chosen branches that have no open pull request yet.
+    private var prPendingTargets: [String] {
+        PullRequestTargets.list(ticked: prTargets, typed: prTypedTargets, source: model.snapshot?.repository.branch ?? "")
+            .filter { prOpen[$0] == nil }
+    }
+
+    private func prTargetPill(_ target: String, subtitle: String) -> some View {
+        let open = prOpen[target]
+        let isSelected = open == nil && prTargets.contains(target)
+        let isSource = target == model.snapshot?.repository.branch
         return Button {
-            prTargetBranch = target
+            if prTargets.remove(target) == nil { prTargets.insert(target) }
         } label: {
             VStack(spacing: 2) {
-                Text(label)
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                    .foregroundStyle(isSelected ? AppPalette.onFill : AppPalette.ink)
-                Text(subtitle)
+                HStack(spacing: 5) {
+                    Image(systemName: isSelected ? "checkmark.square.fill" : open != nil ? "checkmark" : "square")
+                        .font(.system(size: 12))
+                        .accessibilityHidden(true)
+                    Text(target).font(.system(size: 13, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(isSelected ? AppPalette.onFill : AppPalette.ink)
+                Text(open.map { "Đã có #\($0.number)" } ?? (isSource ? "Nhánh hiện tại" : subtitle))
                     .font(.system(size: 12))
                     .foregroundStyle(isSelected ? AppPalette.onFill : AppPalette.inkMuted)
             }
@@ -2451,308 +2449,100 @@ struct GitManagerView: View {
             .background(isSelected ? AppPalette.accentFill : AppPalette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(isCreatingPR)
+        .disabled(isCreatingPR || open != nil || isSource)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func parseWorkspaceAndSlug(remoteUrl: String) -> (String, String)? {
-        var raw = remoteUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.hasSuffix(".git") {
-            raw = String(raw.dropLast(4))
-        }
-        if raw.hasPrefix("git@") {
-            if let colonIndex = raw.firstIndex(of: ":") {
-                raw = String(raw[raw.index(after: colonIndex)...])
+    /// One line per branch: the pull request it has, or why it could not be created.
+    private var prResultRows: some View {
+        let known = PullRequestTargets.standard + prOpen.keys.sorted() + prFailures.keys.sorted()
+        var seen = Set<String>()
+        let names = known.filter { (prOpen[$0] != nil || prFailures[$0] != nil) && seen.insert($0).inserted }
+        return ForEach(names, id: \.self) { target in
+            HStack(spacing: 8) {
+                if let pr = prOpen[target] {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(AppPalette.mint)
+                    Text(prCreated.contains(target) ? "\(target): đã tạo PR #\(pr.number)"
+                         : "\(target): PR #\(pr.number) đang mở, commit mới tự vào PR này sau khi push")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if let url = URL(string: pr.url) { Link("Mở PR", destination: url).foregroundStyle(AppPalette.blue) }
+                } else {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(AppPalette.red)
+                    Text("\(target): \(prFailures[target] ?? "")").foregroundStyle(AppPalette.red)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
             }
-        } else if let schemeIndex = raw.range(of: "://") {
-            let afterScheme = String(raw[schemeIndex.upperBound...])
-            if let firstSlash = afterScheme.firstIndex(of: "/") {
-                raw = String(afterScheme[afterScheme.index(after: firstSlash)...])
-            }
-        }
-        let parts = raw.split(separator: "/").map(String.init)
-        if parts.count >= 2 {
-            return (parts[parts.count - 2], parts[parts.count - 1])
-        }
-        return nil
-    }
-
-    private func applyPRAuth(to req: inout URLRequest, config: PipelineConfig, accounts: [Account], workspace: String, repoSlug: String, sourceBranch: String, destBranch: String) {
-        appModel.applyAuth(to: &req, config: config, repo: "\(workspace)/\(repoSlug)")
-        if appModel.usesBitbucketSession(config) {
-            req.setValue("https://bitbucket.org/\(workspace)/\(repoSlug)/pull-requests/new?source=\(sourceBranch)&dest=\(destBranch)", forHTTPHeaderField: "referer")
+            .font(.system(size: 12))
         }
     }
 
-    private func executeCreatePR(targetBranch: String, title: String? = nil, description: String? = nil, reviewerUUIDs: Set<String>? = nil) {
-        guard !isCreatingPR else { return }
+    private func createSinglePR(into target: String) {
+        openCreatePRDialog(targets: [target])
+        executeCreatePR(targets: [target], title: prTitle, description: "", reviewerUUIDs: nil)
+    }
+
+    private func executeCreatePR(targets: [String], title: String, description: String, reviewerUUIDs: Set<String>?) {
+        guard !isCreatingPR, !targets.isEmpty, let path = model.selectedPath, let repository = model.snapshot?.repository else { return }
         isCreatingPR = true
         prErrorMessage = ""
-        prStatusMessage = "Đang xác định tài khoản để lưu PR…"
-        let config = appModel.pipelineConfig
-        let originalPath = model.selectedPath
-        let originalBranch = model.snapshot?.repository.branch
+        prFailures = [:]
+        prStatusMessage = "Đang chuẩn bị…"
         Task { @MainActor in
+            defer { isCreatingPR = false }
             do {
-                let identity = try await appModel.resolvePRIdentity(config: config)
-                guard config == appModel.pipelineConfig, originalPath == model.selectedPath,
-                      originalBranch == model.snapshot?.repository.branch else {
-                    throw PRReadError(message: "Tài khoản, repository hoặc nhánh đã đổi; hãy tạo PR lại")
-                }
-                executeRegisteredCreatePR(targetBranch: targetBranch, title: title, description: description,
-                                          reviewerUUIDs: reviewerUUIDs, config: config, identity: identity)
+                guard !repository.branch.hasPrefix("Detached ") else { throw PRReadError(message: "Kho mã đang không ở nhánh nào. Hãy checkout một nhánh trước.") }
+                let result = try await appModel.createPullRequests(path: path, branch: repository.branch, targets: targets, title: title,
+                                                                  description: description, reviewers: reviewerUUIDs) { prStatusMessage = $0 }
+                prOpen = result.open
+                prCreated.formUnion(result.created)
+                prFailures = result.failures
             } catch {
-                isCreatingPR = false
-                prErrorMessage = "Chưa tạo PR: không xác định được tài khoản Bitbucket. " + error.localizedDescription
+                prErrorMessage = "Chưa tạo PR. " + error.localizedDescription
             }
         }
     }
 
-    private func executeRegisteredCreatePR(targetBranch: String, title: String?, description: String?, reviewerUUIDs: Set<String>?, config: PipelineConfig, identity: String) {
-        guard let path = model.selectedPath else { isCreatingPR = false; return }
-        let currentBranch = model.snapshot?.repository.branch ?? "main"
-        let trimmedTarget = targetBranch.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTarget.isEmpty else { isCreatingPR = false; return }
-
-        let resolvedTitle: String
-        if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
-            resolvedTitle = t
-        } else if let lastCommit = model.snapshot?.commits.first?.message {
-            resolvedTitle = lastCommit.components(separatedBy: "\n").first ?? currentBranch
-        } else {
-            resolvedTitle = currentBranch
+    /// Shows which branches already have a pull request, so none is made twice. Creating checks again.
+    private func loadOpenPullRequests() {
+        guard let path = model.selectedPath, let branch = model.snapshot?.repository.branch else { return }
+        let config = appModel.pipelineConfig
+        Task { @MainActor in
+            guard let name = await BitbucketRemote.repository(at: path),
+                  let open = try? await appModel.pullRequestCreator(repository: name, config: config).open(from: branch),
+                  !isCreatingPR, prCreated.isEmpty, path == model.selectedPath, branch == model.snapshot?.repository.branch else { return }
+            prOpen = open
         }
-
-        let resolvedDescription = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-        isCreatingPR = true
-        prStatusMessage = "Đang kiểm tra remote origin…"
-        prErrorMessage = ""
-        createdPRUrl = nil
-        createdPRNumber = nil
-
-        let prConfig = config
-        let prAPIBase = self.appModel.bitbucketAPIBase(prConfig)
-        let prAccounts = self.appModel.accounts
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard let rawRemote = try? GitProcessService.run(path, ["remote", "get-url", "origin"]).trimmingCharacters(in: .whitespacesAndNewlines),
-                  !rawRemote.isEmpty else {
-                DispatchQueue.main.async {
-                    self.isCreatingPR = false
-                    self.prErrorMessage = "Không tìm thấy remote 'origin' trong repository này."
-                }
-                return
-            }
-
-            guard let (workspace, repoSlug) = self.parseWorkspaceAndSlug(remoteUrl: rawRemote) else {
-                DispatchQueue.main.async {
-                    self.isCreatingPR = false
-                    self.prErrorMessage = "Không phân tích được workspace và repository slug từ: \(rawRemote)"
-                }
-                return
-            }
-
-            DispatchQueue.main.async {
-                self.prStatusMessage = "Đang push nhánh '\(currentBranch)' lên remote origin…"
-            }
-            _ = try? GitProcessService.run(path, ["push", "-u", "origin", currentBranch])
-
-            DispatchQueue.main.async {
-                self.prStatusMessage = "Đang chuẩn bị reviewers đề xuất…"
-            }
-
-            var reviewerUUIDsToAttach = reviewerUUIDs ?? self.selectedReviewerUUIDs
-            if reviewerUUIDsToAttach.isEmpty {
-                let sema = DispatchSemaphore(value: 0)
-                Task {
-                    let recommended = await self.fetchRecommendedReviewers(workspace: workspace, repoSlug: repoSlug)
-                    reviewerUUIDsToAttach = Set(recommended.map { $0.uuid })
-                    sema.signal()
-                }
-                _ = sema.wait(timeout: .now() + 2.5)
-            }
-
-            DispatchQueue.main.async {
-                self.prStatusMessage = "Đang gọi Bitbucket API tạo Pull Request vào '\(trimmedTarget)'…"
-            }
-
-            let endpoint = "\(prAPIBase)/repositories/\(workspace)/\(repoSlug)/pullrequests/?fields=id,links.html.href"
-            guard let url = URL(string: endpoint) else {
-                DispatchQueue.main.async {
-                    self.isCreatingPR = false
-                    self.prErrorMessage = "URL endpoint không hợp lệ: \(endpoint)"
-                }
-                return
-            }
-
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-            self.applyPRAuth(to: &req, config: prConfig, accounts: prAccounts, workspace: workspace, repoSlug: repoSlug, sourceBranch: currentBranch, destBranch: trimmedTarget)
-
-            var bodyJson: [String: Any] = [
-                "title": resolvedTitle,
-                "description": resolvedDescription,
-                "source": ["branch": ["name": currentBranch]],
-                "destination": ["branch": ["name": trimmedTarget]],
-                "close_source_branch": false
-            ]
-
-            if !reviewerUUIDsToAttach.isEmpty {
-                bodyJson["reviewers"] = reviewerUUIDsToAttach.map { ["uuid": $0] }
-            }
-
-            guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyJson) else {
-                DispatchQueue.main.async {
-                    self.isCreatingPR = false
-                    self.prErrorMessage = "Không thể mã hóa dữ liệu JSON cho PR."
-                }
-                return
-            }
-            req.httpBody = bodyData
-
-            let session = URLSession(configuration: .ephemeral, delegate: SameOriginRedirects(), delegateQueue: nil)
-            let task = session.dataTask(with: req) { data, response, error in
-                DispatchQueue.main.async {
-                    self.isCreatingPR = false
-                    if let error = error {
-                        self.prErrorMessage = "Lỗi kết nối: \(error.localizedDescription)"
-                        return
-                    }
-                    guard let httpRes = response as? HTTPURLResponse else {
-                        self.prErrorMessage = "Không nhận được phản hồi từ Bitbucket."
-                        return
-                    }
-
-                    if httpRes.statusCode == 201 || httpRes.statusCode == 200 {
-                        self.appModel.recordAppCreatedPR(repository: "\(workspace)/\(repoSlug)", config: prConfig, identity: identity, status: httpRes.statusCode, data: data ?? Data(), location: httpRes.value(forHTTPHeaderField: "Location"))
-                        var prHref = ""
-                        if let data = data,
-                           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                           let links = json["links"] as? [String: Any],
-                           let html = links["html"] as? [String: Any],
-                           let href = html["href"] as? String {
-                            prHref = href
-                        } else if let loc = httpRes.allHeaderFields["Location"] as? String ?? httpRes.allHeaderFields["location"] as? String {
-                            prHref = loc.replacingOccurrences(of: "/!api/2.0/", with: "/").replacingOccurrences(of: "/pullrequests/", with: "/pull-requests/")
-                        }
-
-                        if prHref.isEmpty {
-                            prHref = "https://bitbucket.org/\(workspace)/\(repoSlug)/pull-requests"
-                        }
-
-                        let prNum = prHref.components(separatedBy: "/").last ?? ""
-                        let formattedNum = prNum.isEmpty ? "" : "#\(prNum)"
-
-                        self.createdPRUrl = prHref
-                        self.createdPRNumber = formattedNum
-                        self.showingPRSuccessAlert = true
-                        self.activeSheet = nil
-
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(prHref, forType: .string)
-
-                        self.appModel.logConsole("🎉 Đã tạo thành công Pull Request \(formattedNum) vào '\(trimmedTarget)' (với \(reviewerUUIDsToAttach.count) reviewers): \(prHref)")
-                    } else {
-                        let resData = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                        var errDetail = ""
-                        if let data = data,
-                           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                           let errObj = json["error"] as? [String: Any] {
-                            let m = errObj["message"] as? String ?? ""
-                            let d = errObj["detail"] as? String ?? ""
-                            errDetail = d.isEmpty ? m : "\(m): \(d)"
-                        }
-                        if errDetail.isEmpty {
-                            errDetail = resData.prefix(180).description
-                        }
-                        self.prErrorMessage = "Bitbucket báo lỗi (HTTP \(httpRes.statusCode)): \(errDetail)"
-                        self.appModel.logConsole("❌ Lỗi tạo PR (HTTP \(httpRes.statusCode)): \(errDetail)")
-                    }
-                }
-            }
-            task.resume()
-        }
-    }
-
-    private func fetchRecommendedReviewers(workspace: String, repoSlug: String) async -> [BitbucketReviewer] {
-        let prConfig = self.appModel.pipelineConfig
-        let prAccounts = self.appModel.accounts
-
-        // 1. Try internal recommended-reviewers endpoint first
-        let internalUrlStr = "https://bitbucket.org/!api/internal/repositories/\(workspace)/\(repoSlug)/recommended-reviewers"
-        if let url = URL(string: internalUrlStr) {
-            var req = URLRequest(url: url)
-            req.httpMethod = "GET"
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-            self.applyPRAuth(to: &req, config: prConfig, accounts: prAccounts, workspace: workspace, repoSlug: repoSlug, sourceBranch: "", destBranch: "")
-            if let (data, response) = try? await URLSession.shared.data(for: req),
-               let http = response as? HTTPURLResponse, http.statusCode >= 200 && http.statusCode < 300,
-               let jsonList = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                let reviewers = BitbucketReviewer.parseArray(jsonList)
-                if !reviewers.isEmpty {
-                    Task { @MainActor in
-                        self.appModel.logConsole("👥 [Bitbucket] Đã tải \(reviewers.count) reviewer đề xuất từ recommended-reviewers")
-                    }
-                    return reviewers
-                }
-            }
-        }
-
-        // 2. Fallback to 2.0 default-reviewers endpoint
-        let defaultUrlStr = "https://bitbucket.org/!api/2.0/repositories/\(workspace)/\(repoSlug)/default-reviewers"
-        if let url = URL(string: defaultUrlStr) {
-            var req = URLRequest(url: url)
-            req.httpMethod = "GET"
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-            self.applyPRAuth(to: &req, config: prConfig, accounts: prAccounts, workspace: workspace, repoSlug: repoSlug, sourceBranch: "", destBranch: "")
-            if let (data, response) = try? await URLSession.shared.data(for: req),
-               let http = response as? HTTPURLResponse, http.statusCode >= 200 && http.statusCode < 300 {
-                if let jsonList = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                    let reviewers = BitbucketReviewer.parseArray(jsonList)
-                    if !reviewers.isEmpty { return reviewers }
-                } else if let jsonDict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let values = jsonDict["values"] as? [[String: Any]] {
-                    let reviewers = BitbucketReviewer.parseArray(values)
-                    if !reviewers.isEmpty { return reviewers }
-                }
-            }
-        }
-
-        return []
     }
 
     private func loadRecommendedReviewersForCurrentRepo() {
-        guard let path = model.selectedPath,
-              let rawRemote = try? GitProcessService.run(path, ["remote", "get-url", "origin"]).trimmingCharacters(in: .whitespacesAndNewlines),
-              let (workspace, repoSlug) = parseWorkspaceAndSlug(remoteUrl: rawRemote) else { return }
-
+        guard let path = model.selectedPath else { return }
         isLoadingReviewers = true
-        Task {
-            let reviewers = await fetchRecommendedReviewers(workspace: workspace, repoSlug: repoSlug)
-            await MainActor.run {
-                self.availableReviewers = reviewers
-                self.selectedReviewerUUIDs = Set(reviewers.map { $0.uuid })
-                self.isLoadingReviewers = false
-            }
+        Task { @MainActor in
+            var reviewers: [BitbucketReviewer] = []
+            if let name = await BitbucketRemote.repository(at: path) { reviewers = await appModel.suggestedReviewers(repository: name) }
+            availableReviewers = reviewers
+            selectedReviewerUUIDs = Set(reviewers.map(\.uuid))
+            isLoadingReviewers = false
         }
     }
 
-    private func openCreatePRDialog(defaultTarget: String = "dev") {
-        prTargetBranch = defaultTarget
+    private func openCreatePRDialog(targets: Set<String> = PullRequestTargets.preselected, title: String? = nil) {
+        guard !isCreatingPR else { return }
+        prTargets = targets
+        prTypedTargets = ""
+        prOpen = [:]
+        prCreated = []
+        prFailures = [:]
         prErrorMessage = ""
-        isCreatingPR = false
-        if let lastCommit = model.snapshot?.commits.first?.message {
-            let firstLine = lastCommit.components(separatedBy: "\n").first ?? ""
-            prTitle = firstLine
-        } else {
-            prTitle = model.snapshot?.repository.branch ?? ""
-        }
+        prDescription = ""
+        let subject = title ?? model.snapshot?.repository.summary ?? ""
+        prTitle = subject.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first ?? ""
         activeSheet = .createPR
 
         loadRecommendedReviewersForCurrentRepo()
+        loadOpenPullRequests()
     }
 
     private func quickOpenPRWeb(target: String) {
@@ -2934,25 +2724,25 @@ struct GitManagerView: View {
 
             Menu("Tạo PR trực tiếp (Bitbucket)…") {
                 Button {
-                    executeCreatePR(targetBranch: "dev")
+                    createSinglePR(into: "dev")
                 } label: {
                     Label("Tạo PR vào 'dev'", systemImage: "plus.circle.fill")
                 }
                 Button {
-                    executeCreatePR(targetBranch: "qc")
+                    createSinglePR(into: "qc")
                 } label: {
                     Label("Tạo PR vào 'qc'", systemImage: "plus.circle.fill")
                 }
                 Button {
-                    executeCreatePR(targetBranch: "uat")
+                    createSinglePR(into: "uat")
                 } label: {
                     Label("Tạo PR vào 'uat'", systemImage: "plus.circle.fill")
                 }
                 Divider()
                 Button {
-                    openCreatePRDialog(defaultTarget: "dev")
+                    openCreatePRDialog()
                 } label: {
-                    Label("Tùy chỉnh PR (Mở Dialog)…", systemImage: "slider.horizontal.3")
+                    Label("Chọn nhiều nhánh & tiêu đề…", systemImage: "slider.horizontal.3")
                 }
             }
         } label: {
@@ -5100,7 +4890,7 @@ enum VpnConnectionStatus: String {
         return url
     }
 
-    static let installLocation = URL(fileURLWithPath: "/Applications/GitPulse.app", isDirectory: true)
+    static let installLocation = AppPlace.installed()
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0" }
     static let updateResultFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("GitPulse/update-result.txt")
@@ -6192,7 +5982,7 @@ enum VpnConnectionStatus: String {
         return false
     }
 
-    fileprivate func usesBitbucketSession(_ config: PipelineConfig) -> Bool {
+    func usesBitbucketSession(_ config: PipelineConfig) -> Bool {
         let hasCookie = !sanitizeCookie(config.cookie).isEmpty
         if config.authType == "account" {
             if accounts.first(where: { $0.id == config.selectedAccountId })?.authType == "session", hasCookie { return true }
@@ -6201,11 +5991,11 @@ enum VpnConnectionStatus: String {
         return config.authType == "session" || (hasCookie && config.authType != "token")
     }
 
-    fileprivate func bitbucketAPIBase(_ config: PipelineConfig) -> String {
+    func bitbucketAPIBase(_ config: PipelineConfig) -> String {
         usesBitbucketSession(config) ? BitbucketSession.apiBase : "https://api.bitbucket.org/2.0"
     }
 
-    fileprivate func applyAuth(to req: inout URLRequest, config: PipelineConfig, repo: String) {
+    func applyAuth(to req: inout URLRequest, config: PipelineConfig, repo: String) {
         req.httpShouldHandleCookies = false
         if usesBitbucketSession(config) {
             BitbucketSession.applyHeaders(to: &req, cookie: sanitizeCookie(config.cookie), csrfToken: sanitizeCsrf(config.csrfToken),

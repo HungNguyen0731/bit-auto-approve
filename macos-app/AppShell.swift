@@ -3,11 +3,12 @@ import Combine
 import SwiftUI
 
 enum AppPage: String, Hashable, CaseIterable {
-    case overview, unfinishedPRs, jobs, runs, queue, environments, git, teams, settings, townBoard
+    case overview, commits, unfinishedPRs, jobs, runs, queue, environments, git, teams, settings, townBoard
 
     var title: String {
         switch self {
         case .overview: return "Tổng quan"
+        case .commits: return "Nhánh vừa commit"
         case .unfinishedPRs: return "PR chưa xong"
         case .jobs: return "Tự động duyệt"
         case .runs: return "Lịch sử chạy"
@@ -23,6 +24,7 @@ enum AppPage: String, Hashable, CaseIterable {
     var symbol: String {
         switch self {
         case .overview: return "square.grid.2x2"
+        case .commits: return "point.topleft.down.to.point.bottomright.curvepath"
         case .unfinishedPRs: return "arrow.triangle.pull"
         case .jobs: return "checkmark.seal"
         case .runs: return "clock.arrow.circlepath"
@@ -37,6 +39,7 @@ enum AppPage: String, Hashable, CaseIterable {
 
     var summary: String {
         switch self {
+        case .commits: return "Mỗi nhánh bạn vừa commit là một dòng; chọn nhánh đích rồi tạo PR."
         case .unfinishedPRs: return "PR tạo từ app còn build lỗi, tạm dừng hoặc đang chờ."
         case .jobs: return "Job tự tìm và duyệt PR đúng rule, chạy trên Worker của bạn."
         case .runs: return "Kết quả từng lượt Worker đã chạy."
@@ -49,7 +52,7 @@ enum AppPage: String, Hashable, CaseIterable {
     }
 
     static let sections: [(title: String, pages: [AppPage])] = [
-        ("Workspace", [.overview, .unfinishedPRs, .jobs, .runs]),
+        ("Workspace", [.overview, .commits, .unfinishedPRs, .jobs, .runs]),
         ("Triển khai", [.queue, .environments]),
         ("Tích hợp và công cụ", [.git, .teams])
     ]
@@ -59,7 +62,7 @@ enum AppPage: String, Hashable, CaseIterable {
         self == .townBoard ? AppPage.settings.title : Self.sections.first { $0.pages.contains(self) }?.title ?? ""
     }
 
-    /// ⌘1–⌘8 in sidebar order; Settings keeps the system's ⌘,.
+    /// ⌘1–⌘9 in sidebar order; Settings keeps the system's ⌘,.
     var shortcut: Character? {
         if self == .settings { return "," }
         return Self.sections.flatMap(\.pages).firstIndex(of: self).map { Character("\($0 + 1)") }
@@ -88,6 +91,7 @@ enum AppAppearance: String, CaseIterable {
 struct AppView: View {
     @StateObject var model = AppModel()
     @StateObject var gitModel = GitManagerModel()
+    @StateObject var inbox = CommitInbox()
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State var page = AppPage.overview
     @State var draftAccount = AccountDraft()
@@ -136,11 +140,16 @@ struct AppView: View {
             .animation(Motion.page, value: signedIn)
             .modifier(AppSheets(app: self))
             .modifier(UpdateSheetHost(center: model.updates) { model.restartRisks + (gitModel.busy ? ["Git đang chạy một lệnh"] : []) })
-            .modifier(AppBackgroundWork(model: model, gitModel: gitModel, page: page))
+            .modifier(AppBackgroundWork(model: model, gitModel: gitModel, inbox: inbox, page: page))
             .buttonStyle(.quiet)
             .onGeometryChange(for: Bool.self) { $0.size.width < 1060 } action: { narrow = $0; openedWhileNarrow = false }
             .onAppear { if appearance != .system { appearance.apply() } }
             .onChange(of: appearance) { appearance.apply() }
+            .onReceive(CommitNotifier.shared.$opened) { opened in
+                guard opened != nil else { return }
+                CommitNotifier.shared.opened = nil
+                open(.commits)
+            }
     }
 
     private var signedIn: Bool { model.authenticated || model.restoring }
@@ -318,12 +327,13 @@ struct AppView: View {
     }
 
     var refreshedText: String {
-        guard page != .git, page != .settings, let date = model.lastRefreshAt else { return "" }
+        guard page != .git, page != .commits, page != .settings, let date = model.lastRefreshAt else { return "" }
         return "Cập nhật lúc " + clockTime(date)
     }
 
     private var pageLoading: Bool {
         switch page {
+        case .commits: return inbox.reading
         case .unfinishedPRs: return model.prsLoading
         case .runs: return model.historyLoading
         case .teams: return model.teamsBusy
@@ -335,6 +345,7 @@ struct AppView: View {
         let page = item ?? page
         Task {
             switch page {
+            case .commits: await inbox.refreshOpen(model, force: true)
             case .unfinishedPRs: await model.fetchUnsuccessfulPRs()
             case .runs: await model.refreshHistory()
             case .settings:
@@ -350,6 +361,11 @@ struct AppView: View {
     @ViewBuilder private var selectedPage: some View {
         switch page {
         case .overview: overviewPage
+        case .commits:
+            CommitInboxView(inbox: inbox, model: model, watching: !gitModel.repositories.isEmpty) { path in
+                if let path { gitModel.openTab(path) }
+                open(.git)
+            }
         case .unfinishedPRs: UnsuccessfulPRsView(model: model) { open(.git) }
         case .jobs: jobsPage
         case .runs: runsPage
@@ -559,6 +575,7 @@ extension Notification.Name {
 private struct AppBackgroundWork: ViewModifier {
     let model: AppModel
     let gitModel: GitManagerModel
+    let inbox: CommitInbox
     let page: AppPage
     // Kept outside body: a publisher made during a view update restarts its countdown,
     // so the slower ones would never fire while the VPN check updates the view every 2 s.
@@ -573,7 +590,10 @@ private struct AppBackgroundWork: ViewModifier {
                 async let vpn: Void = model.checkVpnHealth()
                 _ = await (update, vpn)
             }
-            .onReceive(Self.vpnTick) { _ in Task { await model.checkVpnHealth() } }
+            .onReceive(Self.vpnTick) { _ in
+                Task { await model.checkVpnHealth() }
+                inbox.tick(gitModel.repositories.map(\.path), app: model)
+            }
             .onReceive(Self.workTick) { _ in
                 model.pollPRs()
                 model.tickQueue()
@@ -600,6 +620,23 @@ private struct AppBackgroundWork: ViewModifier {
 }
 
 @main struct BitbucketPRApproverApp: App {
+    /// Before launch ends, so a click on a notification that started the app is not lost.
+    init() {
+        if let newer = AppPlace.successor(of: Bundle.main.bundleURL, version: AppModel.version, installed: AppModel.installLocation) {
+            let open = Process()
+            open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+                .contains { $0.bundleURL?.standardizedFileURL.path == newer.standardizedFileURL.path }
+            // Both copies share one identifier, so without -n macOS would bring this one forward again.
+            open.arguments = (running ? [] : ["-n"]) + [newer.path]
+            if (try? open.run()) != nil {
+                open.waitUntilExit()
+                if open.terminationStatus == 0 { exit(EXIT_SUCCESS) }
+            }
+        }
+        CommitNotifier.shared.activate()
+    }
+
     var body: some Scene {
         WindowGroup { AppView() }
             .windowToolbarStyle(.unified)
