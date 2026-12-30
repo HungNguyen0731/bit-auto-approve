@@ -139,7 +139,7 @@ final class UpdateCenter: ObservableObject {
         }
     }
 
-    /// Ends with a verified app in a private folder. Nothing in /Applications has changed yet.
+    /// Ends with a verified app in a private folder. The installed app has not changed yet.
     private func prepare(_ manifest: UpdateManifest) async {
         var stage = UpdateStage.download
         do {
@@ -155,7 +155,7 @@ final class UpdateCenter: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.record(progress) } }
             }
             downloader = loader
-            try await loader.run(from: url)
+            try await loader.run(from: UpdateDownloader.sources(version: manifest.version, server: url))
             meter.record(Int64(manifest.sizeBytes), at: ProcessInfo.processInfo.systemUptime)
             loader.close()
             downloader = nil
@@ -230,7 +230,7 @@ final class UpdateCenter: ObservableObject {
 
     // MARK: Install
 
-    /// Always installs the one copy in /Applications, wherever this copy was opened from.
+    /// Always installs the one copy in the person's own Applications folder, wherever this copy was opened from.
     private func restart() async {
         guard phase == .ready, let manifest, let candidate, let stageFolder else { return }
         phase = .installing

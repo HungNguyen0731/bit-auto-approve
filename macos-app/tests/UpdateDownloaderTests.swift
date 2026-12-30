@@ -8,6 +8,9 @@ final class FakeServer: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var dropAfter: Int?
     nonisolated(unsafe) static var stallAfter: Int?
     nonisolated(unsafe) static var requested: [String?] = []
+    nonisolated(unsafe) static var hosts: [String] = []
+    /// The host that `status` and `dropAfter` apply to; nil means every host.
+    nonisolated(unsafe) static var bad: String?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -15,7 +18,9 @@ final class FakeServer: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let range = request.value(forHTTPHeaderField: "Range")
         Self.requested.append(range)
-        var start = 0, status = Self.status
+        let host = request.url?.host ?? "", hit = Self.bad == nil || Self.bad == host
+        Self.hosts.append(host)
+        var start = 0, status = hit ? Self.status : 200
         var headers = Self.ranges ? ["Accept-Ranges": "bytes"] : [:]
         if Self.ranges, status == 200, let range, let from = Int(range.dropFirst(6).dropLast()) {
             start = from
@@ -24,9 +29,9 @@ final class FakeServer: URLProtocol, @unchecked Sendable {
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!,
                             cacheStoragePolicy: .notAllowed)
-        let end = min(Self.body.count, (Self.dropAfter ?? Self.stallAfter).map { start + $0 } ?? Self.body.count)
+        let end = min(Self.body.count, ((hit ? Self.dropAfter : nil) ?? Self.stallAfter).map { start + $0 } ?? Self.body.count)
         client?.urlProtocol(self, didLoad: Self.body[start..<end])
-        if Self.dropAfter != nil {
+        if hit, Self.dropAfter != nil {
             // Like a real line: the bytes are handed over before it drops.
             Thread.sleep(forTimeInterval: 0.1)
             client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
@@ -59,7 +64,7 @@ final class Box: @unchecked Sendable { var seen: [UpdateDownloader.Progress] = [
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [FakeServer.self]
             FakeServer.body = body; FakeServer.ranges = true; FakeServer.status = 200
-            FakeServer.dropAfter = nil; FakeServer.stallAfter = nil; FakeServer.requested = []
+            FakeServer.dropAfter = nil; FakeServer.stallAfter = nil; FakeServer.requested = []; FakeServer.hosts = []; FakeServer.bad = nil
             return (UpdateDownloader(to: file, expected: Int64(expected), configuration: configuration) { box.add($0) }, file, box)
         }
         func failure(_ work: () async throws -> Void) async -> Error? {
@@ -108,6 +113,29 @@ final class Box: @unchecked Sendable { var seen: [UpdateDownloader.Progress] = [
         check("more bytes than announced is refused", await failure { try await loader.run(from: url) } as? UpdateDownloader.Failure == .tooLarge)
         (loader, file, box) = make(expected: 300_000)
         check("a short file is refused", await failure { try await loader.run(from: url) } as? UpdateDownloader.Failure == .incomplete)
+
+        let both = UpdateDownloader.sources(version: "1.2.3", server: url)
+        check("GitHub first, then the server", both.map(\.host) == ["github.com", "updates.test"] && both[0].path.hasSuffix("/v1.2.3/Bitbucket-PR-Approver-1.2.3-macOS.zip"))
+        (loader, file, box) = make()
+        try await loader.run(from: both)
+        check("the server is not asked when GitHub works", FakeServer.hosts == ["github.com"])
+        (loader, file, box) = make()
+        FakeServer.bad = "github.com"; FakeServer.status = 404
+        try await loader.run(from: both)
+        check("GitHub refuses: the server sends it", try Data(contentsOf: file) == body && FakeServer.hosts == ["github.com", "updates.test"])
+        (loader, file, box) = make()
+        FakeServer.bad = "github.com"; FakeServer.dropAfter = 70_000
+        try await loader.run(from: both)
+        check("GitHub drops: the server sends the rest", try Data(contentsOf: file) == body && FakeServer.requested.last == .some("bytes=70000-"))
+        (loader, file, box) = make()
+        FakeServer.stallAfter = 50_000
+        let held = Task { [loader] in await failure { try await loader.run(from: both) } }
+        for _ in 0..<200 where box.last?.received != 50_000 { try await Task.sleep(for: .milliseconds(10)) }
+        loader.pause()
+        check("pause does not jump to the server", await held.value as? UpdateDownloader.Failure == .paused && FakeServer.hosts == ["github.com"])
+        func storage(_ to: String, from: String = "https://github.com/a") -> Bool { UpdateDownloader.isReleaseStorage(from: URL(string: from), to: URL(string: to)) }
+        check("only GitHub's storage may be redirected to", storage("https://release-assets.githubusercontent.com/x") && !storage("https://evil.test/x")
+              && !storage("http://release-assets.githubusercontent.com/x") && !storage("https://release-assets.githubusercontent.com/x", from: "https://updates.test/a"))
         exit(failures == 0 ? 0 : 1)
     }
 }

@@ -34,6 +34,24 @@ final class UpdateDownloader: NSObject, URLSessionDataDelegate, @unchecked Senda
     /// Ends the session; without this it keeps the delegate alive.
     func close() { session.invalidateAndCancel() }
 
+    /// The GitHub release first: it is several times faster than going through the server. The server is the fallback
+    /// for networks that block GitHub, and continues the same file.
+    static func sources(version: String, server: URL) -> [URL] {
+        [URL(string: "https://github.com/HungNguyen0731/bit-auto-approve/releases/download/v\(version)/Bitbucket-PR-Approver-\(version)-macOS.zip")!, server]
+    }
+
+    /// Tries each address in turn; only the last failure is reported.
+    func run(from sources: [URL]) async throws {
+        for (index, url) in sources.enumerated() {
+            do { return try await run(from: url) }
+            catch {
+                if error as? Failure == .paused || Task.isCancelled || index == sources.count - 1 { throw error }
+                // A dropped line leaves good bytes; anything else may not be this file.
+                if !(error is URLError) { try? FileManager.default.removeItem(at: file) }
+            }
+        }
+    }
+
     /// Starts, or continues from what is already on disk. Throws `.paused` after `pause()`.
     func run(from url: URL) async throws {
         if !FileManager.default.fileExists(atPath: file.path) {
@@ -44,7 +62,7 @@ final class UpdateDownloader: NSObject, URLSessionDataDelegate, @unchecked Senda
         let handle = try FileHandle(forWritingTo: file)
         let start = Int64(try handle.seekToEnd())
         if start == limit { try handle.close(); return }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if start > 0 { request.setValue("bytes=\(start)-", forHTTPHeaderField: "Range") }
 
@@ -81,7 +99,13 @@ final class UpdateDownloader: NSObject, URLSessionDataDelegate, @unchecked Senda
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         let from = task.originalRequest?.url, to = request.url
         let same = from?.scheme == to?.scheme && from?.host == to?.host && from?.port == to?.port
-        completionHandler(same ? request : nil)
+        completionHandler(same || Self.isReleaseStorage(from: from, to: to) ? request : nil)
+    }
+
+    /// GitHub keeps release files on its own storage host and always redirects there.
+    static func isReleaseStorage(from: URL?, to: URL?) -> Bool {
+        from?.scheme == "https" && from?.host == "github.com" && to?.scheme == "https" && to?.port == nil
+            && ["release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(to?.host)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,

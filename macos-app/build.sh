@@ -23,6 +23,8 @@ sources=("$script_dir"/*.swift "$script_dir"/DesignSystem/**/*.swift)
 /bin/cp "$script_dir/Assets/generative_board.html" "$app/Contents/Resources/generative_board.html"
 /bin/cp "$script_dir/Assets/forticlient_connector.js" "$app/Contents/Resources/forticlient_connector.js"
 /usr/bin/rsync -a --delete "$script_dir/Assets/generative_agents/" "$app/Contents/Resources/generative_agents/"
+# Local symbols are over half of the file and only slow the download down.
+/usr/bin/strip -x "$objects/BitbucketPRApprover"
 /bin/mv -f "$objects/BitbucketPRApprover" "$app/Contents/MacOS/BitbucketPRApprover"
 /bin/cp "$script_dir/../worker/install/macos/portable-setup.sh" "$app/Contents/Resources/portable-setup.sh"
 /bin/mv -f "$objects/worker-keychain-helper" "$app/Contents/Resources/worker-keychain-helper"
